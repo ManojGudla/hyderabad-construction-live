@@ -20,7 +20,7 @@ ENDPOINTS = [
     "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
     "https://overpass.kumi.systems/api/interpreter",
 ]
-BUILDING_NEAR_M = 60
+BUILDING_NEAR_M = 200  # buildings, roads, entrances and parking drawn on the site plan sheet
 
 FILTERS = [
     "[landuse=construction]",
@@ -89,7 +89,14 @@ def spot_query(lat: float, lon: float, radius_m: int) -> str:
         f"relation(around:{BUILDING_NEAR_M},{lat},{lon})[\"building\"][\"type\"=\"multipolygon\"];)->.b;\n"
         ".b out tags geom meta;\n"
         "(way(pivot.inAreas)[\"name\"];relation(pivot.inAreas)[\"name\"];)->.n;\n"
-        ".n out tags geom meta;"
+        ".n out tags geom meta;\n"
+        f"way(around:{BUILDING_NEAR_M},{lat},{lon})[\"highway\"]->.h;\n"
+        ".h out tags geom;\n"
+        f"(node(around:{BUILDING_NEAR_M},{lat},{lon})[\"entrance\"];"
+        f"node(around:{BUILDING_NEAR_M},{lat},{lon})[\"barrier\"~\"^(gate|lift_gate|swing_gate|sliding_gate|turnstile)$\"];)->.e;\n"
+        ".e out body;\n"
+        f"nwr(around:{BUILDING_NEAR_M},{lat},{lon})[\"amenity\"=\"parking\"]->.pk;\n"
+        ".pk out tags geom;"
     )
 
 
@@ -132,6 +139,7 @@ def parse_spot(body: dict, lat: float, lon: float, radius_m: int) -> tuple[OsmSp
     sites: list[OsmSite] = []
     areas: list[AdminArea] = []
     seen_areas: set[str] = set()
+    seen_sites: set[str] = set()  # the same way can come back in two parts of the answer
 
     for el in body.get("elements", []):
         tags = el.get("tags") or {}
@@ -149,6 +157,10 @@ def parse_spot(body: dict, lat: float, lon: float, radius_m: int) -> tuple[OsmSp
 
         if not is_construction(tags):
             continue  # the building and named-site parts of the same answer
+        oid = f"{el.get('type')}/{el.get('id')}"
+        if oid in seen_sites:
+            continue
+        seen_sites.add(oid)
         kind, label = classify(tags)
         distance, inside = math.inf, False
         ref = (el.get("lat"), el.get("lon")) if el.get("type") == "node" else (None, None)

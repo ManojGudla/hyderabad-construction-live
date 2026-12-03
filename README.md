@@ -24,13 +24,20 @@ the PIN code and says which level it matched.
 
 ## Click a building
 
-Click any building, for example a tower in an IT park, and the **Building & plans** tab shows:
-- the building outline from OpenStreetMap, drawn on the map, with its footprint area (m² and sq ft), floors,
-  height and address where they are mapped, and the named campus around it; download the footprint as **GeoJSON**
-  (QGIS, ArcGIS) or **KML** (Google Earth);
+Click any building, for example a tower in an IT park, and you get:
+- a **site plan sheet** under the map, drawn by the app from the GIS data mapped there: the building highlighted,
+  its campus boundary, the buildings around it with their names and floors, roads, parking, entrances and gates,
+  with a north arrow, a scale bar and a title block. Switch between **Satellite** (drawn over Esri World Imagery)
+  and **Blueprint**, and download it as a PNG. It shows what is mapped in OpenStreetMap, not an approved plan, and
+  says so on the sheet. When no building is mapped at the spot, the sheet is drawn around the click instead;
+- in the **Building & plans** tab, the building outline from OpenStreetMap, drawn on the map, with its footprint
+  area (m² and sq ft), floors, height and address where they are mapped, and the named campus around it; download
+  the footprint as **GeoJSON** (QGIS, ArcGIS) or **KML** (Google Earth);
+- the **access points** mapped around it (entrances and gates within 200 m), with their coordinates and distance
+  from the building;
 - a live **web search** for its site plan, master plan, floor and building plans, brochures, approvals (RERA,
-  environmental clearance, HMDA) and construction, on any website, with pictures of plans where found (Tavily;
-  works without a key, a free `TAVILY_API_KEY` lifts the rate limit);
+  environmental clearance, HMDA) and construction, on any website, with the pictures it finds shown first, plan
+  drawings ahead of photos (Tavily; works without a key, a free `TAVILY_API_KEY` lifts the rate limit);
 - ready-made Google searches (plan PDFs, plan pictures, environmental clearance, TG-RERA, property portals);
 - one-click views of the same building in Google Earth 3D, Street View, Apple Maps, Bing aerial, Esri Wayback
   (past satellite pictures, to see the construction year by year), Wikimapia and Mapillary.
@@ -47,7 +54,9 @@ opens and then folds into an (i) button.
 | Satellite pictures (latest vs. about a year ago) and a vegetation / built-up index trend | Copernicus Sentinel-2 (Copernicus Data Space Ecosystem) | New pass about every 5 days | Free Copernicus account |
 | Real-estate projects within 1.5 km | Your list of TG-RERA registered projects (`data/rera_projects.csv`) | As recent as your last check | None |
 | Recent news that mentions the place | GDELT DOC 2.0 API | Indexed within hours | None |
-| **Site plans**: a live web search for building permissions, layout approvals, RERA, construction and public works named at the place, plus links to the official portals that hold approved plans (TG-RERA, BuildNow, HMDA master plan, Bhu Bharati, IGRS) | Google News search (India edition) | Searched the moment you click | None |
+| **Building**: outline, footprint, floors, campus, and a **site plan sheet** with roads, parking, entrances and gates | OpenStreetMap via Overpass API; sheet over Esri World Imagery | Minutes after volunteers edit | None |
+| **Plans and documents** for the building: site and floor plans, brochures, approvals, with plan pictures first | Tavily web search | Searched the moment you click | None (a free key lifts the limit) |
+| **Approvals**: a live web search for building permissions, layout approvals, RERA, construction and public works named at the place, plus links to the official portals that hold approved plans (TG-RERA, BuildNow, HMDA master plan, Bhu Bharati, IGRS) | Google News search (India edition) | Searched the moment you click | None |
 | Address and admin areas | OpenStreetMap Nominatim / Overpass | | None |
 | **AI Site Brief**, follow-up questions, AI comparison of the two satellite pictures | Gemini / OpenAI / Claude | | Free Gemini key |
 
@@ -56,8 +65,9 @@ work or closure in the city**, so it is useful before you click anything. Above 
 road works, closures and planned works active right now, and the panel lists the **busiest stretches of road**
 (grouped from the same TomTom feed, so the numbers match the map). Click one to open it.
 
-Approved site plans are not open data anywhere, so the app does not pretend to draw them. It searches the live web
-for reports of approvals and works at the place, and links to the official portals where the plans are kept.
+Approved site plans are not open data anywhere, so the app does not pretend to have them. It draws its own site
+plan sheet from what is mapped (and labels it as that), searches the live web for plans, approvals and works at the
+place, and links to the official portals where the approved plans are kept.
 
 ### How the AI is kept honest
 - The model only receives the data fetched for the spot, as JSON. No outside knowledge is allowed.
@@ -142,10 +152,12 @@ keep it in a Google Sheet, share it as *Anyone with the link can view*, and set
    answering.
 3. Read the **AI Site Brief** aloud, then point at the source tags and the automatic check line under it.
 4. Ask a question in the box, e.g. *"Is any road closed near here, and since when?"*
-5. Open **Site plans**: the live web search for approvals and works here, and the official portals for the plans.
-6. Open **Satellite**: before/after pictures, the index trend, then **Compare the two pictures with AI**.
-7. Click **Download site report** to hand over everything with its sources.
-8. Open the sidebar (top-left arrow) to show the system status and the honesty rules.
+5. Click a tower in an IT park: show the **site plan sheet** under the map (switch Satellite and Blueprint,
+   download it), then **Building & plans** for the footprint, access points and plan pictures from the web.
+6. Open **Approvals**: the live web search for approvals and works here, and the official portals for the plans.
+7. Open **Satellite**: before/after pictures, the index trend, then **Compare the two pictures with AI**.
+8. Click **Download site report** to hand over everything with its sources.
+9. Open the sidebar (top-left arrow) to show the system status and the honesty rules.
 
 ---
 
@@ -158,6 +170,7 @@ hcl/spot.py                Fetches all sources for one point in parallel
 hcl/layers.py              City-wide map layers, loaded in the background
 hcl/sources/               One module per data source (place, osm, building, plans, roadworks, satellite, news, rera, web)
 hcl/city.py                City pulse: live counts and the busiest stretches from the TomTom city feed
+hcl/siteplan.py            The site plan sheet drawn from OpenStreetMap, over Esri imagery or as a blueprint
 hcl/portals.py             Official portals that hold approved site plans, and the maNOWj GeoIntel link
 hcl/report.py              The downloadable site report
 hcl/locate.py              The search bar: coordinates, plus codes, Google links, names and addresses
@@ -187,8 +200,11 @@ tests/                     Offline tests for every parser, the city pulse, the r
 - TomTom's coverage of road works in India depends on its data partners; an empty result means TomTom reports
   nothing, not that the road is clear.
 - Sentinel-2 pixels are 10 m, so it sees large sites, cleared land and new roads, not single houses.
-- Licences: OpenStreetMap data is ODbL; Sentinel-2 data is free and open (attribution included); TomTom and news
-  content stay with their owners. Don't copy data from this app into a client's map database.
+- Licences: OpenStreetMap data is ODbL; Sentinel-2 data is free and open (attribution included); the satellite
+  picture on the site plan sheet is Esri World Imagery (credited on the sheet); TomTom and news content stay with
+  their owners. Don't copy data from this app into a client's map database.
+- The site plan sheet is only as complete as OpenStreetMap is at that spot: unmapped entrances, gates or buildings
+  don't appear on it.
 - The web search reads Google News search feeds, which are for light use; results are cached for 10 minutes.
 - Fonts: Barlow, Barlow Condensed and IBM Plex Mono (SIL Open Font License), bundled in `static/fonts`.
 

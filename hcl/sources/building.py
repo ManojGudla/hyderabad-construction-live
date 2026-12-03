@@ -12,7 +12,7 @@ import time
 from hcl.cache import ok_result, ttl_cache
 from hcl.geo import distance_to_line_m, point_in_ring
 from hcl.http import SourceError, now_iso
-from hcl.models import Building, Footprint, SourceResult
+from hcl.models import Building, Footprint, SiteFeature, SourceResult
 from hcl.sources import meta
 from hcl.sources.osm import run_overpass
 
@@ -147,7 +147,44 @@ def parse(body: dict, lat: float, lon: float) -> Building:
         name, origin = building.name, "building"
     else:
         name, origin = None, "none"
-    return Building(building=building, complex=complex_, search_name=name, search_from=origin)
+    return Building(building=building, complex=complex_, search_name=name, search_from=origin,
+                    context=parse_context(body))
+
+
+GATES = {"gate", "lift_gate", "swing_gate", "sliding_gate", "turnstile"}
+
+
+def parse_context(body: dict) -> list[SiteFeature]:
+    """Buildings, roads, parking, entrances and gates around the click, for the site plan sheet."""
+    out: list[SiteFeature] = []
+    seen: set[str] = set()
+    for el in body.get("elements") or []:
+        tags = el.get("tags") or {}
+        oid = f"{el.get('type')}/{el.get('id')}"
+        if oid in seen or el.get("type") == "area":
+            continue
+        name = tags.get("name") or tags.get("name:en") or tags.get("ref")
+        if el.get("type") == "node" and el.get("lat") is not None:
+            if "entrance" in tags:
+                kind = "entrance"
+            elif tags.get("barrier") in GATES:
+                kind = "gate"
+            else:
+                continue
+            seen.add(oid)
+            out.append(SiteFeature(kind, name, [(float(el["lon"]), float(el["lat"]))], tags, oid))
+            continue
+        if "building" in tags or tags.get("amenity") == "parking":
+            ring = _ring(el)
+            if len(ring) >= 4:
+                seen.add(oid)
+                out.append(SiteFeature("building" if "building" in tags else "parking", name, ring, tags, oid))
+        elif "highway" in tags and el.get("type") == "way":
+            line = [(float(g["lon"]), float(g["lat"])) for g in el.get("geometry") or [] if "lat" in g]
+            if len(line) >= 2:
+                seen.add(oid)
+                out.append(SiteFeature("road", tags.get("name") or tags.get("ref"), line, tags, oid))
+    return out[:600]
 
 
 @ttl_cache(6 * 3600, keep=ok_result)

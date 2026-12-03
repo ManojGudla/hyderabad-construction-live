@@ -47,7 +47,7 @@ import pandas as pd  # noqa: E402
 import streamlit as st  # noqa: E402
 from streamlit_folium import st_folium  # noqa: E402
 
-from hcl import city, config, layers, locate, portals, report  # noqa: E402
+from hcl import city, config, layers, locate, portals, report, siteplan  # noqa: E402
 from hcl.ai import brief as ai  # noqa: E402
 from hcl.ai.llm import PROVIDER_NAMES, LLMError, get_llm  # noqa: E402
 from hcl.http import now_iso  # noqa: E402
@@ -57,6 +57,7 @@ from hcl.sources import place as place_src  # noqa: E402
 from hcl.sources import rera as rera_src  # noqa: E402
 from hcl.sources import satellite as sat_src  # noqa: E402
 from hcl.sources import building as bld_src  # noqa: E402
+from hcl.sources.osm import BUILDING_NEAR_M  # noqa: E402
 from hcl.spot import fetch_all  # noqa: E402
 
 # Palette
@@ -220,8 +221,10 @@ CSS = f"""
 .st-key-appbar [data-testid="stTextInputRootElement"] input {{ font-size: 1.02rem; }}
 
 /* white cards for the map and the panel */
-.st-key-map_col, .st-key-intro_card, .st-key-spot_head, .st-key-detail_tabs {{ background: #fff; border: 1px solid {LINE};
-  border-radius: 4px; }}
+.st-key-map_col, .st-key-intro_card, .st-key-spot_head, .st-key-detail_tabs, .st-key-sheet_card {{ background: #fff;
+  border: 1px solid {LINE}; border-radius: 4px; }}
+.st-key-sheet_card {{ padding: .8rem 1rem .9rem; }}
+.st-key-sheet_card [data-testid="stImage"] img {{ border-radius: 2px; }}
 .st-key-map_col {{ padding: .55rem .55rem .7rem; }}
 .st-key-intro_card, .st-key-spot_head {{ padding: .9rem 1.05rem 1rem; }}
 .st-key-detail_tabs {{ padding: .35rem 1.05rem 1rem; }}
@@ -329,6 +332,13 @@ h1, h2, h3 {{ letter-spacing: .005em; }}
 .hcl-pics a {{ display: block; aspect-ratio: 4 / 3; background: #F2F4F2; border: 1px solid {LINE}; overflow: hidden; }}
 .hcl-pics img {{ width: 100%; height: 100%; object-fit: cover; display: block; }}
 @media (max-width: 560px) {{ .hcl-links {{ grid-template-columns: 1fr; }} }}
+.hcl-tablewrap {{ overflow-x: auto; }}
+.hcl-table {{ width: 100%; border-collapse: collapse; font-size: .84rem; margin: .3rem 0 .4rem; }}
+.hcl-table th {{ text-align: left; font-weight: 600; color: {SLATE}; border-bottom: 1px solid {LINE}; padding: .3rem .4rem; }}
+.hcl-table td {{ border-bottom: 1px solid #EEF0EE; padding: .3rem .4rem; vertical-align: top; }}
+.hcl-table td.mono {{ font-family: 'IBM Plex Mono', monospace; font-size: .78rem; white-space: nowrap; }}
+.hcl-table td a {{ font-weight: 600; }}
+.hcl-table td .muted {{ display: block; color: {SLATE}; font-size: .78rem; }}
 .hcl-steps {{ margin: .1rem 0 .4rem; padding-left: 1.25rem; }}
 .hcl-steps li {{ margin-bottom: .25rem; }}
 .hcl-card {{ background: #fff; border: 1px solid {LINE}; border-left: 5px solid {GREEN}; padding: .65rem .9rem; margin: 1rem 0 .3rem; }}
@@ -344,7 +354,8 @@ h1, h2, h3 {{ letter-spacing: .005em; }}
   margin: 1.1rem 0 .25rem; }}
 /* keep the map in view while the details panel scrolls (wide screens only) */
 @media (min-width: 900px) {{
-  [data-testid="stColumn"]:has(.st-key-map_col) {{ position: sticky; top: 3.2rem; align-self: flex-start; }}
+  [data-testid="stColumn"]:has(.st-key-map_col):not(:has(.st-key-sheet_card)) {{ position: sticky; top: 3.2rem;
+    align-self: flex-start; }}
 }}
 </style>
 """
@@ -1123,6 +1134,89 @@ def _footprint_block(fp, cx, kind: str) -> None:
                        key=f"kml_{fp.osm_id}", help="Opens in Google Earth.")
 
 
+@st.cache_data(ttl=3600, show_spinner="Drawing the site plan sheet…", max_entries=64)
+def sheet_png(key: str, drawn: str, lat: float, lon: float, _data, _base) -> bytes:
+    return siteplan.draw(_data, lat, lon, drawn, _base)
+
+
+def site_sheet(key: str, style: str, data, lat: float, lon: float) -> tuple[bytes, str]:
+    """PNG of the sheet and the style actually drawn (blueprint when the aerial photo can't be fetched)."""
+    base = None
+    if style == "Satellite":
+        with st.spinner("Fetching the satellite picture…"):
+            base = siteplan.esri_image(siteplan.extent(data, lat, lon))
+    drawn = "satellite" if base else "blueprint"
+    return sheet_png(key, drawn, lat, lon, data, base), drawn
+
+
+NEAR_M = BUILDING_NEAR_M
+
+
+def sheet_data(p):
+    """The building answer for the selected spot, when there is something to draw a site plan sheet from."""
+    results = st.session_state.spots.get(pkey(p)) if p is not None else None
+    b = (results or {}).get("building")
+    if b is None or b.data is None:
+        return None
+    if b.status == "ok" or (b.status == "empty" and b.data.context):
+        return b.data
+    return None
+
+
+def render_sheet_card() -> None:
+    """The site plan sheet, under the map: drawn by the app from the GIS data mapped at the selected building."""
+    p = st.session_state.point
+    data = sheet_data(p)
+    if data is None:
+        return
+    target = data.building or data.complex
+    name = target.name if target is not None and target.name else None
+    key = "|".join([data.building.osm_id if data.building else "", data.complex.osm_id if data.complex else "",
+                    str(len(data.context))])
+    with st.container(key="sheet_card"):
+        c1, c2 = st.columns([1.75, 1], vertical_alignment="bottom")
+        with c1:
+            what = (f"{esc(name)}, with the buildings, roads, parking, entrances and gates mapped around it."
+                    if name else "No building is mapped at your click, so this is drawn around it from the "
+                    "buildings, roads, parking, entrances and gates mapped nearby.")
+            st.markdown(f'<p class="hcl-h" style="margin-bottom:.1rem">Site plan sheet</p><p class="hcl-addr">{what}</p>',
+                        unsafe_allow_html=True)
+        with c2:
+            style = st.segmented_control("Sheet style", ["Satellite", "Blueprint"], default="Satellite",
+                                         key=f"sheet_{key}", label_visibility="collapsed") or "Satellite"
+        png, drawn = site_sheet(key, style, data, p[0], p[1])
+        st.image(png, width="stretch")
+        note = ("Drawn by this app from OpenStreetMap" + (" over Esri satellite imagery" if drawn == "satellite" else "")
+                + ". It shows what is mapped, not an approved plan. Use the full-screen button on the picture to "
+                "read it large.")
+        if style == "Satellite" and drawn != "satellite":
+            note += " The satellite picture couldn't be fetched just now, so it is drawn as a blueprint."
+        st.caption(note)
+        slug = "".join(ch if ch.isalnum() else "-" for ch in (name or "spot").lower()).strip("-")[:40] or "spot"
+        st.download_button("Download the site plan sheet (PNG)", data=png, file_name=f"{slug}-site-plan-{drawn}.png",
+                           mime="image/png", icon=":material/download:", key=f"sheet_dl_{key}_{drawn}")
+
+
+def render_access_points(data) -> None:
+    aps = siteplan.access_points(data)
+    st.markdown('<p class="hcl-sub2">Access points mapped here</p>', unsafe_allow_html=True)
+    if not aps:
+        st.markdown(f'<div class="hcl-note">No entrances or gates are mapped in OpenStreetMap within {NEAR_M} m of '
+                    "this spot yet. Anyone can add them on openstreetmap.org.</div>", unsafe_allow_html=True)
+        return
+    rows = "".join(
+        f'<tr><td><a href="https://www.openstreetmap.org/{oid}" target="_blank">{esc(nm or kind)}</a>'
+        + (f'<span class="muted">{esc(kind)}</span>' if nm else "") + "</td>"
+        f"<td>{'' if dist is None else esc(distance(dist) if dist else 'on the building')}</td>"
+        f'<td class="mono">{la:.6f},<br>{lo:.6f}</td></tr>'
+        for kind, nm, la, lo, dist, oid in aps[:25])
+    st.markdown('<div class="hcl-tablewrap"><table class="hcl-table"><thead><tr><th>Access point</th>'
+                "<th>From the building</th><th>Latitude, longitude</th></tr></thead>"
+                f"<tbody>{rows}</tbody></table></div>", unsafe_allow_html=True)
+    st.caption(f"Entrances and gates within {NEAR_M} m of your click, as mapped in OpenStreetMap. Open one to see it "
+               "on the map. They are also marked on the site plan sheet.")
+
+
 def tab_building(p, results) -> None:
     b = results.get("building")
     pl = results.get("plans")
@@ -1135,8 +1229,17 @@ def tab_building(p, results) -> None:
             _footprint_block(data.building, data.complex, "building")
         else:
             _footprint_block(data.complex, None, "complex")
+        st.markdown('<div class="hcl-note">The <b>site plan sheet</b> for this building is under the map: a drawing '
+                    "of it, its campus, roads, parking, entrances and gates, over satellite imagery or as a "
+                    "blueprint.</div>", unsafe_allow_html=True)
+        render_access_points(data)
     else:
         status_note(b)
+        if b.status == "empty" and data is not None and data.context:
+            st.markdown('<div class="hcl-note">No outline at the exact spot, so the <b>site plan sheet</b> under the '
+                        "map is drawn around your click from the roads, buildings and entrances mapped nearby.</div>",
+                        unsafe_allow_html=True)
+            render_access_points(data)
     foot(b)
 
     target = (data.building or data.complex) if data is not None else None
@@ -1150,6 +1253,13 @@ def tab_building(p, results) -> None:
         d = pl.data
         st.caption(f"Searched the web for “{d.name}” the moment you clicked: site and master plans, floor and building "
                    "plans, approvals and construction, on any website.")
+        if d.images:
+            st.markdown('<p class="hcl-topic">Plan pictures found on the web</p>', unsafe_allow_html=True)
+            st.markdown('<div class="hcl-pics">' + "".join(
+                f'<a href="{esc(u)}" target="_blank" title="{esc(desc or u)}"><img src="{esc(u)}" alt="" '
+                'loading="lazy" referrerpolicy="no-referrer"></a>' for u, desc in d.images) + "</div>",
+                unsafe_allow_html=True)
+            st.caption("Each picture opens in full. They belong to the websites they came from.")
         for topic in PLAN_TOPICS:
             hits = [h for h in d.hits if h.topic == topic]
             if not hits:
@@ -1163,13 +1273,6 @@ def tab_building(p, results) -> None:
                     + (f"<p>{esc(h.snippet)}</p>" if h.snippet else "") + "</div>",
                     unsafe_allow_html=True,
                 )
-        if d.images:
-            st.markdown('<p class="hcl-topic">Pictures found (plans, brochures, photos)</p>', unsafe_allow_html=True)
-            st.markdown('<div class="hcl-pics">' + "".join(
-                f'<a href="{esc(u)}" target="_blank" title="{esc(desc or u)}"><img src="{esc(u)}" alt="" '
-                'loading="lazy" referrerpolicy="no-referrer"></a>' for u, desc in d.images) + "</div>",
-                unsafe_allow_html=True)
-            st.caption("Each picture opens in full. They belong to the websites they came from.")
         if d.keyless:
             st.caption("Searching without a key, which has a rate limit. A free TAVILY_API_KEY (no card) lifts it.")
     foot(pl)
@@ -1344,6 +1447,8 @@ with col_map:
         render_legend(snapshot)
 with col_panel:
     render_panel(snapshot)
+with col_map:
+    render_sheet_card()  # after the panel, so a slow satellite picture never holds up the details
 footer()
 render_sidebar()
 if len(snapshot) < 2:

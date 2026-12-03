@@ -191,11 +191,21 @@ class Footprint:
 
 
 @dataclass
+class SiteFeature:
+    kind: str  # "building", "road", "entrance", "gate", "parking"
+    name: str | None
+    coords: list[tuple[float, float]]  # (lon, lat); one pair for a point
+    tags: dict
+    osm_id: str
+
+
+@dataclass
 class Building:
     building: Footprint | None  # the building outline at or next to the click
     complex: Footprint | None  # the named campus, park or site around it, when mapped
     search_name: str | None  # the name the plan search uses
     search_from: str  # "building", "complex", "place" or "none"
+    context: list[SiteFeature] = field(default_factory=list)  # what is mapped around it, for the site plan sheet
 
 
 # ---------- Web search for a building's plans and documents ----------

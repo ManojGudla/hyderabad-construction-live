@@ -54,6 +54,19 @@ def site_report(lat: float, lon: float, results: dict[str, SourceResult], brief:
         if label == "Building":
             for k, v in building_facts(fp):
                 out.append(f"  - {k}: {v}")
+    if data is not None:
+        from hcl.siteplan import access_points
+
+        aps = access_points(data)
+        if aps:
+            out += ["", "Access points mapped around it (entrances and gates, OpenStreetMap):"]
+            for kind, nm, la, lo, dist, oid in aps[:25]:
+                away = "" if dist is None else (", on the building" if dist == 0 else f", {dist} m from the building")
+                out.append(f"- {nm + ', ' if nm else ''}{kind.lower()}: {la:.6f}, {lo:.6f}{away}. "
+                           f"https://www.openstreetmap.org/{oid}")
+        if data.building is not None or data.context:
+            out += ["", "The app's site plan sheet (download it from the app) is drawn from these OpenStreetMap "
+                        "outlines: what is mapped, not an approved plan."]
     out += ["", "## AI site brief", ""]
     if brief and brief.get("text"):
         out += [brief["text"].strip(), ""]

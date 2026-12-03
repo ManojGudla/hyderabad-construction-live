@@ -78,15 +78,22 @@ def test_plan_search_runs_four_searches_keyless_and_explains_limits(monkeypatch)
             return self._body
 
     def fake_request(method, url, json=None, headers=None, timeout=None):
-        sent.append((json["query"], headers.get("X-Tavily-Access-Mode"), json["include_images"]))
-        return Resp(200, {"results": [{"title": json["query"], "url": f"https://e.example.com/{len(sent)}",
-                                       "content": "x"}], "images": []})
+        sent.append((json["query"], headers.get("X-Tavily-Access-Mode"),
+                     json["include_images"] and json["include_image_descriptions"]))
+        n = len(sent)
+        return Resp(200, {"results": [{"title": json["query"], "url": f"https://e.example.com/{n}",
+                                       "content": "x"}],
+                          "images": [{"url": f"https://img.example.com/photo{n}.jpg", "description": "Tower at night"},
+                                     {"url": f"https://img.example.com/{n}.jpg",
+                                      "description": "Master plan layout of the campus"}]})
 
     monkeypatch.setattr(plans, "request", fake_request)
     monkeypatch.delenv("TAVILY_API_KEY", raising=False)
     r = plans.search.fresh("Sample Tech Park", "Tower 2.3")
     assert r.status == "ok" and len(r.data.hits) == 4 and r.data.keyless
-    assert all(mode == "keyless" for _q, mode, _i in sent) and sum(i for _q, _m, i in sent) == 2
+    assert all(mode == "keyless" for _q, mode, _i in sent) and all(i for _q, _m, i in sent)
+    kinds = [plans.looks_like_plan(u, d) for u, d in r.data.images]
+    assert len(r.data.images) == 8 and kinds == sorted(kinds, reverse=True) and kinds[0] and not kinds[-1]
     assert any("Sample Tech Park Tower 2.3" in q for q, _m, _i in sent)
 
     monkeypatch.setattr(plans, "request", lambda *a, **k: Resp(432, {"detail": "limit"}))
@@ -153,6 +160,16 @@ def test_building_falls_back_to_the_outline_from_the_address_lookup():
     assert b.status == "ok" and b.meta is meta.BUILDING_NOMINATIM
     assert b.data.building.name == "Tower 2.3" and b.data.building.distance_m == 0
     assert dict(building.facts(b.data.building))["Floors above ground"] == "14"
+
+    # no outline within reach in OpenStreetMap, but roads and a gate nearby: they stay for the site plan sheet
+    road = {"type": "way", "id": 5, "tags": {"highway": "service"},
+            "geometry": [{"lat": LAT - 0.001, "lon": LON}, {"lat": LAT + 0.001, "lon": LON}]}
+    gate = {"type": "node", "id": 6, "lat": LAT, "lon": LON, "tags": {"barrier": "gate"}}
+    empty = building.result_from({"elements": [road, gate]}, LAT, LON, 0)
+    assert empty.status == "empty" and len(empty.data.context) == 2
+    results = {"building": empty, "place": SourceResult("ok", meta.PLACE, "t", data=pl)}
+    _building_fallback(results, LAT, LON)
+    assert results["building"].meta is meta.BUILDING_NOMINATIM and len(results["building"].data.context) == 2
 
 
 def test_short_names_are_searched_in_both_spellings(monkeypatch):

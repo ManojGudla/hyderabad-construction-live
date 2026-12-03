@@ -28,6 +28,8 @@ def _building_fallback(results: dict[str, SourceResult], lat: float, lon: float)
         return
     alt = building.from_place(pl.data, lat, lon)
     if alt is not None:
+        if b.data is not None and alt.data is not None:  # keep the roads and entrances already found nearby
+            alt.data.context = b.data.context
         results["building"] = alt
 
 

@@ -7,6 +7,7 @@ each page's address and lets people open and judge it themselves."""
 
 from __future__ import annotations
 
+import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlparse
@@ -18,6 +19,12 @@ from hcl.models import PlanHit, PlanSearch, SourceResult
 from hcl.sources import meta
 
 TAVILY = "https://api.tavily.com/search"
+PLAN_WORDS = re.compile(r"plan|layout|floor|master|site|blueprint|elevation|drawing|map|section|cad|dwg", re.I)
+
+
+def looks_like_plan(url: str, description: str = "") -> bool:
+    """A picture whose description or file name speaks of a plan, layout, drawing or map."""
+    return bool(PLAN_WORDS.search(f"{description} {url.rsplit('/', 1)[-1]}"))
 
 PORTALS = ("99acres.com", "magicbricks.com", "housing.com", "nobroker.in", "squareyards.com", "proptiger.com",
            "makaan.com", "commonfloor.com", "propertywala.com", "propstack.com", "cre-matrix.com", "anarock.com",
@@ -30,15 +37,15 @@ NEWS = ("thehindu.com", "timesofindia.indiatimes.com", "deccanchronicle.com", "t
         "ndtv.com", "indiatoday.in", "financialexpress.com", "realty.economictimes.indiatimes.com")
 
 
-def queries(name: str, building_name: str | None) -> list[tuple[str, str, bool]]:
-    """(topic, query, ask for pictures)"""
+def queries(name: str, building_name: str | None) -> list[tuple[str, str]]:
+    """(topic, query). Every search also asks for pictures with their descriptions, so plan drawings show first."""
     b = building_name if building_name and building_name.lower() not in name.lower() else None
     full = f"{name} {b}" if b else name
     return [
-        ("Site and master plans", f"{name} Hyderabad site plan master plan layout", True),
-        ("Floor and building plans", f"{full} Hyderabad floor plan building plan brochure", True),
-        ("Approvals", f"{name} Hyderabad RERA environmental clearance HMDA building permission approval", False),
-        ("Construction and developer", f"{name} Hyderabad developer construction towers built-up area", False),
+        ("Site and master plans", f"{name} Hyderabad site plan master plan layout"),
+        ("Floor and building plans", f"{full} Hyderabad floor plan building plan brochure"),
+        ("Approvals", f"{name} Hyderabad RERA environmental clearance HMDA building permission approval"),
+        ("Construction and developer", f"{name} Hyderabad developer construction towers built-up area"),
     ]
 
 
@@ -89,15 +96,15 @@ def _explain(status: int, body) -> str:
     return f"The web search returned an error ({status})." + (f" {detail}" if detail else "")
 
 
-def _one(query: str, topic: str, images: bool) -> tuple[list[PlanHit], list[tuple[str, str]]]:
+def _one(query: str, topic: str) -> tuple[list[PlanHit], list[tuple[str, str]]]:
     key = config.setting("TAVILY_API_KEY")
     headers = {"Content-Type": "application/json"}
     if key:
         headers["Authorization"] = f"Bearer {key}"
     else:
         headers["X-Tavily-Access-Mode"] = "keyless"
-    payload = {"query": query, "max_results": 6, "search_depth": "basic", "include_images": images,
-               "topic": "general", "country": "india"}
+    payload = {"query": query, "max_results": 6, "search_depth": "basic", "include_images": True,
+               "include_image_descriptions": True, "topic": "general", "country": "india"}
     r = request("POST", TAVILY, json=payload, headers=headers, timeout=20)
     if r.status_code != 200:
         raise SourceError(_explain(r.status_code, json_or_none(r)))
@@ -115,7 +122,7 @@ def search(name: str | None, building_name: str | None = None) -> SourceResult:
     images: list[tuple[str, str]] = []
     errors: list[str] = []
     with ThreadPoolExecutor(max_workers=len(plan)) as ex:
-        futures = [ex.submit(_one, q, topic, pics) for topic, q, pics in plan]
+        futures = [ex.submit(_one, q, topic) for topic, q in plan]
         for f in futures:
             try:
                 h, im = f.result()
@@ -134,10 +141,11 @@ def search(name: str | None, building_name: str | None = None) -> SourceResult:
     for u, d in images:
         if u not in {p[0] for p in pics}:
             pics.append((u, d))
+    pics.sort(key=lambda im: 0 if looks_like_plan(*im) else 1)  # plan drawings first, otherwise as found
     took = time.time() - started
     if errors and not unique:
         return SourceResult("error", meta.PLANS, now_iso(), message=errors[0], seconds=took)
-    data = PlanSearch(name=name, hits=unique, images=pics[:12], queries=[q for _t, q, _p in plan],
+    data = PlanSearch(name=name, hits=unique, images=pics[:12], queries=[q for _t, q in plan],
                       keyless=not config.setting("TAVILY_API_KEY"))
     if not unique:
         return SourceResult("empty", meta.PLANS, now_iso(), data=data, seconds=took,

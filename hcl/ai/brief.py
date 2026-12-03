@@ -175,6 +175,20 @@ def build_facts(lat: float, lon: float, results: dict[str, SourceResult]) -> dic
                 s["part_of_named_site"] = {"name": cx.name, "osm_id": cx.osm_id, "area_m2": round(cx.area_m2),
                                            "kind": {k: v for k, v in cx.tags.items() if k in ("landuse", "amenity",
                                                                                               "office", "building")}}
+            ctx = bld.data.context
+            if ctx:
+                from hcl.siteplan import access_points  # late import: siteplan uses ist() from this module
+                from hcl.sources.osm import BUILDING_NEAR_M
+
+                s["mapped_around_the_click"] = {
+                    "within_m": BUILDING_NEAR_M,
+                    "entrances_and_gates": [{"kind": k, "name": n, "metres_from_the_building": d}
+                                            for k, n, _la, _lo, d, _o in access_points(bld.data)[:10]],
+                    "named_roads": sorted({f.name for f in ctx if f.kind == "road" and f.name})[:8],
+                    "other_buildings": sum(1 for f in ctx if f.kind == "building"
+                                           and (fp is None or f.osm_id != fp.osm_id)),
+                    "car_parks": sum(1 for f in ctx if f.kind == "parking"),
+                }
         sources.append(s)
 
     pln = results.get("plans")
