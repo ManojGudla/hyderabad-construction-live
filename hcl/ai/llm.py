@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import threading
+import time
 
 from hcl import config
 
@@ -14,6 +15,8 @@ DEFAULT_MODELS = {
     "anthropic": ["claude-haiku-5-5"],
 }
 PROVIDER_NAMES = {"gemini": "Google Gemini", "openai": "OpenAI", "anthropic": "Anthropic Claude"}
+_BUSY = {500, 502, 503, 504}  # errors on Google's side that usually clear within seconds
+_RETRY_PAUSE_S = 2.0
 
 
 class LLMError(Exception):
@@ -50,35 +53,48 @@ class GeminiLLM(LLM):
         from google.genai import errors, types
 
         contents = [types.Part.from_bytes(data=img, mime_type="image/jpeg") for img in images or []] + [prompt]
-        last_error = None
+        tried: list[str] = []
+        codes: set[int] = set()
         for model in self._candidates:
-            try:
-                resp = self._client.models.generate_content(
-                    model=model,
-                    contents=contents,
-                    config=types.GenerateContentConfig(
-                        system_instruction=system, temperature=0.2, max_output_tokens=max_tokens
-                    ),
-                )
-            except errors.ClientError as e:
-                if e.code == 404:  # model not available to this key: try the next one
-                    last_error = e
-                    continue
-                if e.code == 429:
-                    raise LLMError("Gemini's free request limit was reached. Wait a minute and try again.") from e
-                if e.code in (400, 401, 403) and "key" in str(e).lower():
-                    raise LLMError("Gemini rejected the API key. Check GEMINI_API_KEY in your app secrets.") from e
-                raise LLMError(f"Gemini could not answer ({e.code}).") from e
-            except errors.APIError as e:
-                raise LLMError(f"Gemini is having trouble right now ({e.code}). Try again shortly.") from e
-            except Exception as e:  # network problems
-                raise LLMError(f"Could not reach Gemini ({e.__class__.__name__}).") from e
-            self.model = model
-            text = (resp.text or "").strip()
-            if not text:
-                raise LLMError("Gemini returned an empty answer. Try again.")
-            return text
-        raise LLMError(f"None of the Gemini models {self._candidates} is available to this key ({last_error}).")
+            for attempt in (1, 2):  # a busy model gets one more try after a short pause
+                try:
+                    resp = self._client.models.generate_content(
+                        model=model,
+                        contents=contents,
+                        config=types.GenerateContentConfig(
+                            system_instruction=system, temperature=0.2, max_output_tokens=max_tokens
+                        ),
+                    )
+                except errors.ClientError as e:
+                    if e.code in (400, 401, 403) and "key" in str(e).lower():
+                        raise LLMError("Gemini rejected the API key. Check GEMINI_API_KEY in your app secrets.") from e
+                    if e.code not in (404, 429):
+                        raise LLMError(f"Gemini could not answer ({e.code}).") from e
+                    codes.add(e.code)  # 404: model not open to this key; 429: its free limit is used up
+                    break  # free-tier limits are per model, so the next model may still answer
+                except errors.APIError as e:  # 5xx: Google's servers are busy or failing
+                    codes.add(e.code)
+                    if e.code in _BUSY and attempt == 1:
+                        time.sleep(_RETRY_PAUSE_S)
+                        continue
+                    break
+                except Exception as e:  # network problems
+                    raise LLMError(f"Could not reach Gemini ({e.__class__.__name__}).") from e
+                self.model = model
+                text = (resp.text or "").strip()
+                if not text:
+                    raise LLMError("Gemini returned an empty answer. Try again.")
+                return text
+            tried.append(model)
+        if codes <= {404}:
+            raise LLMError(
+                f"None of the Gemini models ({', '.join(tried)}) is available to this key. "
+                "Set GEMINI_MODEL in your secrets."
+            )
+        if codes <= {404, 429}:
+            raise LLMError("Gemini's free request limit was reached on every model. Wait a minute and try again.")
+        shown = "/".join(str(c) for c in sorted(codes))
+        raise LLMError(f"Gemini is busy right now ({shown}; tried {len(tried)} models). Try again in a minute.")
 
 
 class OpenAILLM(LLM):
