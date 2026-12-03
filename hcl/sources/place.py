@@ -19,6 +19,8 @@ def parse_reverse(body) -> Place | None:
     if not isinstance(body, dict) or body.get("error") or not body.get("display_name"):
         return None
     a = body.get("address") or {}
+    osm_type, osm_id = body.get("osm_type"), body.get("osm_id")
+    names = body.get("namedetails") or {}
     return Place(
         display_name=body["display_name"],
         locality=a.get("suburb") or a.get("neighbourhood") or a.get("quarter") or a.get("village")
@@ -27,6 +29,12 @@ def parse_reverse(body) -> Place | None:
         city=a.get("city") or a.get("town") or a.get("village"),
         district=a.get("state_district"),
         postcode=a.get("postcode"),
+        osm_id=f"{osm_type}/{osm_id}" if osm_type and osm_id else None,
+        category=body.get("category") or body.get("class"),
+        kind=body.get("type"),
+        name=body.get("name") or names.get("name:en") or names.get("name") or None,
+        extratags=body.get("extratags") or {},
+        geometry=body.get("geojson") if isinstance(body.get("geojson"), dict) else None,
     )
 
 
@@ -36,7 +44,8 @@ def reverse(lat: float, lon: float) -> SourceResult:
     try:
         r = request(
             "GET",
-            f"{BASE}/reverse?format=jsonv2&lat={lat}&lon={lon}&zoom=17&addressdetails=1&accept-language=en",
+            f"{BASE}/reverse?format=jsonv2&lat={lat}&lon={lon}&zoom=18&addressdetails=1&accept-language=en"
+            "&polygon_geojson=1&polygon_threshold=0.00001&extratags=1&namedetails=1",
             headers={"User-Agent": config.user_agent(), "Accept": "application/json"},
             timeout=8,
         )

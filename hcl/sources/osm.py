@@ -17,8 +17,10 @@ from hcl.sources import meta
 ENDPOINTS = [
     "https://overpass-api.de/api/interpreter",
     "https://overpass.private.coffee/api/interpreter",
+    "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
     "https://overpass.kumi.systems/api/interpreter",
 ]
+BUILDING_NEAR_M = 60
 
 FILTERS = [
     "[landuse=construction]",
@@ -57,6 +59,8 @@ def run_overpass(query: str, timeout: float) -> dict:
             continue
         if r.status_code != 200:
             last = f"Overpass returned {r.status_code} (busy or rate-limited)."
+            if r.status_code in (429, 504):
+                time.sleep(1.0)  # a short pause before the next server
             continue
         body = json_or_none(r)
         if not isinstance(body, dict) or not isinstance(body.get("elements"), list):
@@ -79,7 +83,13 @@ def spot_query(lat: float, lon: float, radius_m: int) -> str:
         "area.inAreas[boundary=administrative][name]->.admin;\n"
         ".admin out tags;\n"
         f"(\n{parts}\n);\n"
-        "out meta geom;"
+        "out meta geom;\n"
+        # the building at the click and the named site around it, in the same request
+        f"(way(around:{BUILDING_NEAR_M},{lat},{lon})[\"building\"];"
+        f"relation(around:{BUILDING_NEAR_M},{lat},{lon})[\"building\"][\"type\"=\"multipolygon\"];)->.b;\n"
+        ".b out tags geom meta;\n"
+        "(way(pivot.inAreas)[\"name\"];relation(pivot.inAreas)[\"name\"];)->.n;\n"
+        ".n out tags geom meta;"
     )
 
 
@@ -88,6 +98,11 @@ def city_query() -> str:
     bbox = f"({s},{w},{n},{e})"
     parts = "\n".join(f"  nwr{f}{bbox};" for f in FILTERS[:4])
     return f"[out:json][timeout:90];\n(\n{parts}\n);\nout geom qt;"
+
+
+def is_construction(tags: dict) -> bool:
+    return ("construction" in tags or tags.get("landuse") == "construction" or tags.get("building") == "construction"
+            or tags.get("highway") == "construction" or tags.get("railway") == "construction")
 
 
 def classify(tags: dict) -> tuple[str, str]:
@@ -132,6 +147,8 @@ def parse_spot(body: dict, lat: float, lon: float, radius_m: int) -> tuple[OsmSp
             areas.append(AdminArea(name=name, level=level))
             continue
 
+        if not is_construction(tags):
+            continue  # the building and named-site parts of the same answer
         kind, label = classify(tags)
         distance, inside = math.inf, False
         ref = (el.get("lat"), el.get("lon")) if el.get("type") == "node" else (None, None)
@@ -209,14 +226,31 @@ def parse_city(body: dict) -> dict:
     return {"type": "FeatureCollection", "features": features}
 
 
-@ttl_cache(600, keep=ok_result)
-def spot(lat: float, lon: float) -> SourceResult:
+def _both_ok(pair) -> bool:
+    return pair[0].status in ("ok", "empty")
+
+
+@ttl_cache(600, keep=_both_ok)
+def spot_and_building(lat: float, lon: float) -> tuple[SourceResult, SourceResult]:
+    """One Overpass request answers both: construction within 500 m, and the building at the click."""
+    from hcl.sources import building  # late import: building uses run_overpass from this module
+
     started = time.time()
-    radius = config.OSM_RADIUS_M
     try:
-        body = run_overpass(spot_query(lat, lon, radius), timeout=25)
+        body = run_overpass(spot_query(lat, lon, config.OSM_RADIUS_M), timeout=25)
     except SourceError as e:
-        return SourceResult("error", meta.OSM, now_iso(), message=str(e), seconds=time.time() - started)
+        took = time.time() - started
+        return (SourceResult("error", meta.OSM, now_iso(), message=str(e), seconds=took),
+                SourceResult("error", meta.BUILDING, now_iso(), message=str(e), seconds=took))
+    return _spot_result(body, lat, lon, started), building.result_from(body, lat, lon, started)
+
+
+def spot(lat: float, lon: float) -> SourceResult:
+    return spot_and_building(lat, lon)[0]
+
+
+def _spot_result(body: dict, lat: float, lon: float, started: float) -> SourceResult:
+    radius = config.OSM_RADIUS_M
     data, osm_base = parse_spot(body, lat, lon, radius)
     took = time.time() - started
     if not data.sites:

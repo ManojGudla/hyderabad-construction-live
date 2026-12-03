@@ -40,6 +40,13 @@ class Place:
     city: str | None
     district: str | None
     postcode: str | None
+    # the OpenStreetMap object at the point, as Nominatim returned it (used when Overpass is busy)
+    osm_id: str | None = None
+    category: str | None = None
+    kind: str | None = None
+    name: str | None = None
+    extratags: dict = field(default_factory=dict)
+    geometry: dict | None = None
 
 
 # ---------- OpenStreetMap ----------

@@ -12,14 +12,23 @@ from hcl.sources import building, meta, news, osm, place, plans, rera, roadworks
 
 STEPS = {
     "place": (place.reverse, meta.PLACE),
-    "osm": (osm.spot, meta.OSM),
+    "osm": (osm.spot_and_building, meta.OSM),  # also answers "building" (one Overpass request)
     "roadworks": (roadworks.spot, meta.ROADWORKS),
     "satellite": (satellite.spot, meta.SATELLITE),
     "rera": (rera.spot, meta.RERA),
-    "building": (building.at_point, meta.BUILDING),
 }
 
 LATE_META = {"news": meta.NEWS, "web": meta.WEB, "plans": meta.PLANS}  # sources that start once the place name is known
+
+
+def _building_fallback(results: dict[str, SourceResult], lat: float, lon: float) -> None:
+    """If Overpass could not answer, use the outline Nominatim returned with the address."""
+    b, pl = results.get("building"), results.get("place")
+    if b is None or b.status == "ok" or pl is None or pl.status != "ok" or pl.data is None:
+        return
+    alt = building.from_place(pl.data, lat, lon)
+    if alt is not None:
+        results["building"] = alt
 
 
 def plan_names(results: dict[str, SourceResult]) -> tuple[str | None, str | None]:
@@ -49,7 +58,7 @@ def fetch_all(
     `fresh=True` skips the short-term caches so every source is asked again."""
     if not config.in_hyderabad(lat, lon):
         out = {}
-        for name, (_fn, m) in STEPS.items():
+        for name, (_fn, m) in list(STEPS.items()) + [("building", (None, meta.BUILDING))]:
             out[name] = SourceResult("outside_area", m, now_iso(), message="Outside the Hyderabad area this app covers.")
         return out
 
@@ -70,9 +79,17 @@ def fetch_all(
                 except Exception as e:  # a bug or surprise in one source must not break the others
                     m = LATE_META[name] if name in LATE_META else STEPS[name][1]
                     res = SourceResult("error", m, now_iso(), message=f"Unexpected problem: {e.__class__.__name__}")
+                    if name == "osm":
+                        res = (res, SourceResult("error", meta.BUILDING, now_iso(), message=res.message))
+                if name == "osm":
+                    res, bres = res
+                    results["building"] = bres
+                    if on_done:
+                        on_done("building", bres)
                 results[name] = res
                 if on_done:
                     on_done(name, res)
+                _building_fallback(results, lat, lon)
                 if name == "place":
                     ok = res.status == "ok" and res.data
                     locality = res.data.locality if ok else None
@@ -83,8 +100,8 @@ def fetch_all(
                     futures[wf] = "web"
                     pending.update({nf, wf})
                 if "plans" not in futures.values() and "place" in results and "building" in results:
-                    name, bname = plan_names(results)
-                    pf = ex.submit(_call, plans.search, name, bname, fresh=fresh)
+                    pname, bname = plan_names(results)
+                    pf = ex.submit(_call, plans.search, pname, bname, fresh=fresh)
                     futures[pf] = "plans"
                     pending.add(pf)
     return results

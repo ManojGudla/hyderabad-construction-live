@@ -100,3 +100,13 @@ PLANS = SourceMeta(
     freshness_note="Searched the web the moment you clicked, for this building's plans, approvals and construction. "
                    "Results are matched by name, so check each one is about this building.",
 )
+
+BUILDING_NOMINATIM = SourceMeta(
+    key="OSM",
+    name="OpenStreetMap Nominatim (outline with the address)",
+    url="https://nominatim.openstreetmap.org/",
+    licence=_OSM_LICENCE,
+    licence_url=_OSM_COPYRIGHT,
+    freshness="near-real-time",
+    freshness_note="The outline OpenStreetMap holds for the object at your click, used when Overpass was busy.",
+)

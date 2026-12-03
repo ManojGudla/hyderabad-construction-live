@@ -113,3 +113,61 @@ def test_spot_plan_names_prefer_the_campus_then_the_locality():
     empty = SourceResult("empty", meta.BUILDING, "t", data=building.parse({"elements": []}, LAT, LON))
     place = SourceResult("ok", meta.PLACE, "t", data=Place("x", "Nanakramguda", None, None, None, None))
     assert plan_names({"building": empty, "place": place}) == ("Nanakramguda", None)
+
+
+def test_one_overpass_answer_feeds_construction_and_building(monkeypatch):
+    from hcl.sources import osm
+
+    combined = body()
+    combined["elements"].append(_square(LON + 0.001, LAT, 0.0002, 9, {"landuse": "construction", "name": "New block"}))
+    monkeypatch.setattr(osm, "run_overpass", lambda q, timeout: combined)
+    cons, bld = osm.spot_and_building.fresh(LAT, LON)
+    assert [s.name for s in cons.data.sites] == ["New block"]  # buildings and campuses are not "construction"
+    assert bld.status == "ok" and bld.data.building.name == "Tower 2.3"
+
+    def busy(q, timeout):
+        from hcl.http import SourceError
+        raise SourceError("Overpass returned 429 (busy or rate-limited).")
+
+    monkeypatch.setattr(osm, "run_overpass", busy)
+    cons, bld = osm.spot_and_building.fresh(LAT + 0.001, LON)
+    assert cons.status == bld.status == "error"
+
+
+def test_building_falls_back_to_the_outline_from_the_address_lookup():
+    from hcl.models import Place
+    from hcl.sources.place import parse_reverse
+    from hcl.spot import _building_fallback
+
+    ring = [[LON - 0.0003, LAT - 0.0003], [LON + 0.0003, LAT - 0.0003], [LON + 0.0003, LAT + 0.0003],
+            [LON - 0.0003, LAT + 0.0003], [LON - 0.0003, LAT - 0.0003]]
+    raw = {"display_name": "Tower 2.3, Sample Road, Hyderabad", "osm_type": "way", "osm_id": 77, "category": "building",
+           "type": "office", "name": "Tower 2.3", "extratags": {"building:levels": "14"},
+           "address": {"suburb": "Nanakramguda"}, "geojson": {"type": "Polygon", "coordinates": [ring]}}
+    pl = parse_reverse(raw)
+    assert isinstance(pl, Place) and pl.osm_id == "way/77" and pl.geometry["type"] == "Polygon"
+    results = {"building": SourceResult("error", meta.BUILDING, "t", message="busy"),
+               "place": SourceResult("ok", meta.PLACE, "t", data=pl)}
+    _building_fallback(results, LAT, LON)
+    b = results["building"]
+    assert b.status == "ok" and b.meta is meta.BUILDING_NOMINATIM
+    assert b.data.building.name == "Tower 2.3" and b.data.building.distance_m == 0
+    assert dict(building.facts(b.data.building))["Floors above ground"] == "14"
+
+
+def test_short_names_are_searched_in_both_spellings(monkeypatch):
+    from hcl import locate as L
+
+    asked = []
+
+    def fake_nominatim(q, postcode=False):
+        asked.append(q)
+        if q == "WaveRock":
+            return [L.Located(17.419, 78.343, "Waverock, Nanakramguda", "area", "Area level", "OpenStreetMap Nominatim")]
+        return [L.Located(17.425, 78.360, "Wave Rock Road, Khajaguda", "street", "Street level", "OpenStreetMap Nominatim")]
+
+    monkeypatch.setattr(L, "nominatim", fake_nominatim)
+    monkeypatch.setattr(L, "photon", lambda q: [])
+    r = L.find("Wave Rock")
+    assert "WaveRock" in asked and r.hits[0].label.startswith("Waverock")  # the exact name beats the road
+    assert L.spelling_variants("Road No 12") == [] and L.spelling_variants("Kokapet") == []

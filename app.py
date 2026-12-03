@@ -307,6 +307,7 @@ h1, h2, h3 {{ letter-spacing: .005em; }}
 .st-key-hotspots button > div, .st-key-hotspots button [data-testid="stMarkdownContainer"] {{
   justify-content: flex-start !important; text-align: left !important; width: 100%; }}
 .st-key-hotspots button p {{ font-size: .93rem; line-height: 1.35; text-align: left !important; }}
+.st-key-search_area {{ margin-top: -.55rem; }}
 .st-key-search_hits {{ gap: 6px; margin-bottom: .6rem; }}
 .st-key-search_hits button {{ justify-content: flex-start; text-align: left; border-radius: 3px; border: 1px solid {LINE};
   border-left: 5px solid {GREEN}; background: #fff; padding: .45rem .8rem; min-height: 0; }}
@@ -364,7 +365,9 @@ def live_status(snap: dict) -> tuple[str, bool]:
 def header(snap: dict) -> None:
     with st.container(key="appbar"):
         _header_body(snap)
-    render_search_results()
+    # Always present, even when empty, so the parts below keep their place while the page reruns.
+    with st.container(key="search_area"):
+        render_search_results()
 
 
 def _header_body(snap: dict) -> None:
@@ -460,8 +463,6 @@ def layer_snapshot() -> dict:
             res = layers.peek(name)
             if res is not None:
                 snap[name] = res
-    if len(snap) < 2:
-        _poll_layers()
     return snap
 
 
@@ -1345,3 +1346,5 @@ with col_panel:
     render_panel(snapshot)
 footer()
 render_sidebar()
+if len(snapshot) < 2:
+    _poll_layers()  # last on the page, so its coming and going moves nothing above it

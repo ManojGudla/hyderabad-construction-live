@@ -157,6 +157,10 @@ def at_point(lat: float, lon: float) -> SourceResult:
         body = run_overpass(query(lat, lon), timeout=25)
     except SourceError as e:
         return SourceResult("error", meta.BUILDING, now_iso(), message=str(e), seconds=time.time() - started)
+    return result_from(body, lat, lon, started)
+
+
+def result_from(body: dict, lat: float, lon: float, started: float) -> SourceResult:
     data = parse(body, lat, lon)
     took = time.time() - started
     as_of = (body.get("osm3s") or {}).get("timestamp_osm_base")
@@ -199,3 +203,36 @@ def kml(fp: Footprint) -> str:
         f"<Polygon><outerBoundaryIs><LinearRing><coordinates>{coords}</coordinates></LinearRing></outerBoundaryIs>"
         "</Polygon></Placemark></Document></kml>\n"
     )
+
+
+def from_place(place, lat: float, lon: float) -> SourceResult | None:
+    """When Overpass is busy: the outline Nominatim returned with the address, if it is a building or a named site."""
+    geo = getattr(place, "geometry", None) or {}
+    if geo.get("type") == "Polygon":
+        ring = [(float(x), float(y)) for x, y in (geo.get("coordinates") or [[]])[0]]
+    elif geo.get("type") == "MultiPolygon":
+        polys = geo.get("coordinates") or []
+        ring = [(float(x), float(y)) for x, y in max(polys, key=lambda pg: len(pg[0]))[0]] if polys else []
+    else:
+        return None
+    if len(ring) < 4:
+        return None
+    if ring[0] != ring[-1]:
+        ring.append(ring[0])
+    tags = dict(getattr(place, "extratags", None) or {})
+    if place.category == "building" and "building" not in tags:
+        tags["building"] = place.kind or "yes"
+    if place.name:
+        tags.setdefault("name", place.name)
+    area, perim = area_perimeter(ring)
+    if area > 4_000_000:
+        return None
+    inside = point_in_ring(lat, lon, ring)
+    fp = Footprint(osm_id=place.osm_id or "", name=place.name, tags=tags, ring=ring, area_m2=round(area, 1),
+                   perimeter_m=round(perim, 1), distance_m=0 if inside else round(distance_to_line_m(lat, lon, ring)))
+    if "building" in tags:
+        data = Building(building=fp, complex=None, search_name=fp.name, search_from="building" if fp.name else "none")
+    else:
+        data = Building(building=None, complex=fp, search_name=fp.name, search_from="complex" if fp.name else "none")
+    return SourceResult("ok", meta.BUILDING_NOMINATIM, now_iso(), data=data,
+                        message="Overpass was busy, so this outline comes from the address lookup.")

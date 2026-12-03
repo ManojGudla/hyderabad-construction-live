@@ -404,6 +404,24 @@ def _dedupe(hits: list[Located]) -> list[Located]:
 RANK = {"house number": 0, "place": 1, "street": 2, "area": 3, "PIN code": 4}
 
 
+def spelling_variants(q: str) -> list[str]:
+    """Short names are often written both ways in OpenStreetMap: "Wave Rock" and "Waverock"."""
+    words = q.split()
+    if 2 <= len(words) <= 3 and not any(ch.isdigit() for ch in q) and "," not in q:
+        joined = "".join(words)
+        return [joined]
+    return []
+
+
+def _key(s: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", s.lower())
+
+
+def _rank(h: Located, q: str) -> tuple[int, int]:
+    exact = _key(h.label.split(",")[0]) == _key(q)
+    return (0 if exact else 1, RANK.get(h.kind, 5))
+
+
 def geocode_text(q: str) -> LocateResult:
     errors: list[str] = []
     for query, note, is_pin in address_steps(q):
@@ -414,8 +432,10 @@ def geocode_text(q: str) -> LocateResult:
             except SourceError as e:
                 errors.append(str(e))
         else:
-            with ThreadPoolExecutor(max_workers=2) as ex:
+            variants = spelling_variants(query) if query == q else []
+            with ThreadPoolExecutor(max_workers=2 + 2 * len(variants)) as ex:
                 jobs = [ex.submit(nominatim, query), ex.submit(photon, query)]
+                jobs += [ex.submit(fn, v) for v in variants for fn in (nominatim, photon)]
                 for j in jobs:
                     try:
                         found += j.result()
@@ -423,7 +443,7 @@ def geocode_text(q: str) -> LocateResult:
                         errors.append(str(e))
         hits = _dedupe(found)
         if hits:
-            hits.sort(key=lambda h: RANK.get(h.kind, 5))
+            hits.sort(key=lambda h: _rank(h, q))
             return LocateResult(hits=hits[:6], note=note)
     if errors and len(errors) >= 2:
         return LocateResult(error=f"The place search is unavailable right now ({errors[0]}). Try again in a moment, "
