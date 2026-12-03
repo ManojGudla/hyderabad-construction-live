@@ -1,9 +1,12 @@
 # Hyderabad Construction Live
 
 Click any spot on the Hyderabad map and see what is being built or dug up there: live road works, construction
-mapped in OpenStreetMap, a satellite before-and-after with a change reading, projects from your TG-RERA list and
-local news. A GenAI **AI Site Brief** summarises it all. The AI may use only the data fetched for that spot and has
-to name the source of every point.
+mapped in OpenStreetMap, a satellite before-and-after with a change reading, projects from your TG-RERA list,
+local news and a **live web search for approvals and site plans**. A GenAI **AI Site Brief** summarises it all. The
+AI may use only the data fetched for that spot and has to name the source of every point. Each spot can be
+downloaded as a **site report**.
+
+Part of [maNOWj GeoIntel](https://www.manowj.com), by Manoj Kumar Gudla.
 
 Built with **Python** (Streamlit, Folium, requests) and **GenAI** (Google Gemini by default; OpenAI or Anthropic
 Claude with one setting).
@@ -19,15 +22,21 @@ Claude with one setting).
 | Satellite pictures (latest vs. about a year ago) and a vegetation / built-up index trend | Copernicus Sentinel-2 (Copernicus Data Space Ecosystem) | New pass about every 5 days | Free Copernicus account |
 | Real-estate projects within 1.5 km | Your list of TG-RERA registered projects (`data/rera_projects.csv`) | As recent as your last check | None |
 | Recent news that mentions the place | GDELT DOC 2.0 API | Indexed within hours | None |
+| **Site plans**: a live web search for building permissions, layout approvals, RERA, construction and public works named at the place, plus links to the official portals that hold approved plans (TG-RERA, BuildNow, HMDA master plan, Bhu Bharati, IGRS) | Google News search (India edition) | Searched the moment you click | None |
 | Address and admin areas | OpenStreetMap Nominatim / Overpass | | None |
 | **AI Site Brief**, follow-up questions, AI comparison of the two satellite pictures | Gemini / OpenAI / Claude | | Free Gemini key |
 
 The map also shows **every construction feature in OpenStreetMap across Hyderabad** and **every live TomTom road
-work or closure in the city**, so it is useful before you click anything.
+work or closure in the city**, so it is useful before you click anything. Above the map, a **city pulse** counts the
+road works, closures and planned works active right now, and the panel lists the **busiest stretches of road**
+(grouped from the same TomTom feed, so the numbers match the map). Click one to open it.
+
+Approved site plans are not open data anywhere, so the app does not pretend to draw them. It searches the live web
+for reports of approvals and works at the place, and links to the official portals where the plans are kept.
 
 ### How the AI is kept honest
 - The model only receives the data fetched for the spot, as JSON. No outside knowledge is allowed.
-- Every point must end with a source tag: `[TomTom]`, `[OSM]`, `[Sentinel-2]`, `[RERA]` or `[News]`.
+- Every point must end with a source tag: `[TomTom]`, `[OSM]`, `[Sentinel-2]`, `[RERA]`, `[News]` or `[Web]`.
 - An **automatic check** under the brief compares every figure in the AI text with the source data and flags any
   figure it cannot find, plus any point without a source tag.
 - Empty sources are reported under *Data gaps*. They never count as proof that nothing is there.
@@ -103,12 +112,15 @@ keep it in a Google Sheet, share it as *Anyone with the link can view*, and set
 
 ## 5. A three-minute demo
 
-1. Open the app. Point out the orange construction areas and the amber/red road works across the city.
-2. Click **Kokapet** (or any busy spot). The progress list shows each live source answering.
+1. Open the app. Point out the city pulse numbers, the orange construction areas and the amber/red road works.
+2. Click the busiest stretch in **Where to look first** (or **Kokapet**). The progress list shows each live source
+   answering.
 3. Read the **AI Site Brief** aloud, then point at the source tags and the automatic check line under it.
 4. Ask a question in the box, e.g. *"Is any road closed near here, and since when?"*
-5. Open **Satellite**: before/after pictures, the index trend, then **Compare the two pictures with AI**.
-6. Open the sidebar (top-left arrow) to show the setup status and the honesty rules.
+5. Open **Site plans**: the live web search for approvals and works here, and the official portals for the plans.
+6. Open **Satellite**: before/after pictures, the index trend, then **Compare the two pictures with AI**.
+7. Click **Download site report** to hand over everything with its sources.
+8. Open the sidebar (top-left arrow) to show the system status and the honesty rules.
 
 ---
 
@@ -119,12 +131,15 @@ app.py                     Streamlit page: map, details panel, AI brief
 hcl/config.py              Hyderabad bounds, search radii, settings
 hcl/spot.py                Fetches all sources for one point in parallel
 hcl/layers.py              City-wide map layers, loaded in the background
-hcl/sources/               One module per data source (place, osm, roadworks, satellite, news, rera)
+hcl/sources/               One module per data source (place, osm, roadworks, satellite, news, rera, web)
+hcl/city.py                City pulse: live counts and the busiest stretches from the TomTom city feed
+hcl/portals.py             Official portals that hold approved site plans, and the maNOWj GeoIntel link
+hcl/report.py              The downloadable site report
 hcl/ai/llm.py              Gemini / OpenAI / Claude behind one small interface
 hcl/ai/brief.py            Facts for the model, prompts, Q&A, picture comparison, grounding check
 hcl/present.py             Formatting and the crosshair / scale bar drawn on satellite pictures
 data/rera_projects.csv     Your TG-RERA list
-tests/test_parsers.py      Offline tests for every parser (run: pytest)
+tests/                     Offline tests for every parser, the city pulse, the report and the AI fallback (run: pytest)
 ```
 
 ## Settings (secrets or environment variables)
@@ -148,6 +163,7 @@ tests/test_parsers.py      Offline tests for every parser (run: pytest)
 - Sentinel-2 pixels are 10 m, so it sees large sites, cleared land and new roads, not single houses.
 - Licences: OpenStreetMap data is ODbL; Sentinel-2 data is free and open (attribution included); TomTom and news
   content stay with their owners. Don't copy data from this app into a client's map database.
+- The web search reads Google News search feeds, which are for light use; results are cached for 10 minutes.
 - Fonts: Barlow, Barlow Condensed and IBM Plex Mono (SIL Open Font License), bundled in `static/fonts`.
 
-Built by Manoj Kumar Gudla.
+Built by Manoj Kumar Gudla, as part of [maNOWj GeoIntel](https://www.manowj.com).

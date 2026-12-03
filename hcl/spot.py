@@ -8,7 +8,7 @@ from typing import Callable
 from hcl import config
 from hcl.http import now_iso
 from hcl.models import SourceResult
-from hcl.sources import meta, news, osm, place, rera, roadworks, satellite
+from hcl.sources import meta, news, osm, place, rera, roadworks, satellite, web
 
 STEPS = {
     "place": (place.reverse, meta.PLACE),
@@ -17,6 +17,8 @@ STEPS = {
     "satellite": (satellite.spot, meta.SATELLITE),
     "rera": (rera.spot, meta.RERA),
 }
+
+LATE_META = {"news": meta.NEWS, "web": meta.WEB}  # sources that start once the place name is known
 
 
 def _call(fn, *args, fresh: bool):
@@ -29,7 +31,7 @@ def fetch_all(
     on_done: Callable[[str, SourceResult], None] | None = None,
     fresh: bool = False,
 ) -> dict[str, SourceResult]:
-    """Runs all sources in parallel. News starts as soon as the place name is known.
+    """Runs all sources in parallel. News and the live web search start as soon as the place name is known.
     `on_done` is called in the calling thread as each source finishes (used for the progress list).
     `fresh=True` skips the short-term caches so every source is asked again."""
     if not config.in_hyderabad(lat, lon):
@@ -39,7 +41,7 @@ def fetch_all(
         return out
 
     results: dict[str, SourceResult] = {}
-    with ThreadPoolExecutor(max_workers=6) as ex:
+    with ThreadPoolExecutor(max_workers=7) as ex:
         # Satellite passes come every few days, so "check again" does not re-run that slow request.
         futures = {
             ex.submit(_call, fn, lat, lon, fresh=fresh and name != "satellite"): name
@@ -53,14 +55,18 @@ def fetch_all(
                 try:
                     res = f.result()
                 except Exception as e:  # a bug or surprise in one source must not break the others
-                    m = meta.NEWS if name == "news" else STEPS[name][1]
+                    m = LATE_META[name] if name in LATE_META else STEPS[name][1]
                     res = SourceResult("error", m, now_iso(), message=f"Unexpected problem: {e.__class__.__name__}")
                 results[name] = res
                 if on_done:
                     on_done(name, res)
                 if name == "place":
-                    locality = res.data.locality if res.status == "ok" and res.data else None
+                    ok = res.status == "ok" and res.data
+                    locality = res.data.locality if ok else None
+                    area = res.data.area if ok else None
                     nf = ex.submit(_call, news.for_place, locality, fresh=fresh)
                     futures[nf] = "news"
-                    pending.add(nf)
+                    wf = ex.submit(_call, web.search, locality, area, fresh=fresh)
+                    futures[wf] = "web"
+                    pending.update({nf, wf})
     return results

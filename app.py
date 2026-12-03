@@ -1,7 +1,8 @@
 """Hyderabad Construction Live
 
-Click any spot in Hyderabad to see construction and road works there, from live public sources,
-with an AI site brief (GenAI) that cites a source for every point.
+Click any spot in Hyderabad to see construction, road works, satellite change and site-plan news there,
+from live public sources, with an AI site brief (GenAI) that cites a source for every point.
+Part of maNOWj GeoIntel, by Manoj Kumar Gudla.
 
 Run locally:  streamlit run app.py
 """
@@ -20,7 +21,7 @@ import pandas as pd
 import streamlit as st
 from streamlit_folium import st_folium
 
-from hcl import config, layers
+from hcl import city, config, layers, portals, report
 from hcl.ai import brief as ai
 from hcl.ai.llm import PROVIDER_NAMES, LLMError, get_llm
 from hcl.http import now_iso
@@ -47,6 +48,7 @@ SOURCES = [  # (key in results, tile title)
     ("satellite", "Satellite"),
     ("rera", "RERA list"),
     ("news", "News"),
+    ("web", "Web search"),
 ]
 SOURCE_LABELS = {
     "place": "Address (OpenStreetMap)",
@@ -55,6 +57,7 @@ SOURCE_LABELS = {
     "satellite": "Satellite (Sentinel-2)",
     "rera": "RERA list",
     "news": "News (GDELT)",
+    "web": "Live web search (Google News)",
 }
 
 st.set_page_config(
@@ -136,7 +139,8 @@ def esc(s) -> str:
 
 CSS = f"""
 <style>
-.block-container {{ padding-top: 1.3rem; padding-bottom: 2.5rem; max-width: 1560px; }}
+.block-container {{ padding-top: 3.4rem; padding-bottom: 2.5rem; max-width: 1560px; }}
+[data-testid="stHeader"] {{ background: transparent; }}
 h1, h2, h3 {{ letter-spacing: .005em; }}
 .hcl-title {{ font-family: 'Barlow Condensed', Barlow, sans-serif; font-weight: 700; font-size: 2.55rem;
   line-height: .95; color: {INK}; margin: 0; }}
@@ -146,12 +150,11 @@ h1, h2, h3 {{ letter-spacing: .005em; }}
 .hcl-addr {{ color: {SLATE}; font-size: .92rem; margin: 0; line-height: 1.35; }}
 .hcl-coords {{ font-family: 'IBM Plex Mono', monospace; font-size: .84rem; color: {INK}; }}
 .hcl-loc .hcl-addr + .hcl-addr {{ margin-top: .3rem; }}
-.hcl-strip {{ display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; margin: .9rem 0 1rem; }}
+.hcl-strip {{ display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: .9rem 0 1rem; }}
 .hcl-tile {{ background: #fff; border: 1px solid {LINE}; border-top: 4px solid var(--tone); padding: .45rem .5rem .5rem; }}
 .hcl-tile b {{ display: block; font-family: 'Barlow Condensed', Barlow, sans-serif; font-weight: 600; font-size: 1.02rem; color: {INK}; }}
 .hcl-tile span {{ display: block; font-size: .84rem; color: {INK}; line-height: 1.25; margin-top: .1rem; }}
 .hcl-tile i {{ display: block; font-style: normal; font-size: .76rem; color: {SLATE}; margin-top: .2rem; }}
-@media (max-width: 1100px) {{ .hcl-strip {{ grid-template-columns: repeat(3, minmax(0, 1fr)); }} }}
 @media (max-width: 520px) {{ .hcl-strip {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }} }}
 
 /* The site board: the AI brief, framed like the permit board on an Indian building site */
@@ -185,6 +188,52 @@ h1, h2, h3 {{ letter-spacing: .005em; }}
 .hcl-layers {{ font-size: .8rem; color: {SLATE}; line-height: 1.45; }}
 .hcl-intro li {{ margin-bottom: .2rem; }}
 [data-testid="stTab"] p {{ font-family: 'Barlow Condensed', Barlow, sans-serif; font-weight: 600; font-size: 1.05rem; }}
+/* brand bar and live status */
+.hcl-brandbar {{ display: flex; flex-wrap: wrap; align-items: center; gap: .4rem 1rem; margin: 0 0 .6rem; }}
+.hcl-brand {{ font-family: 'Barlow Condensed', Barlow, sans-serif; font-weight: 600; font-size: 1rem; color: {INK} !important;
+  text-decoration: none !important; border: 1px solid {LINE}; background: #fff; padding: .14rem .6rem .1rem; border-radius: 3px; }}
+.hcl-brand b {{ color: {GREEN}; font-weight: 700; }}
+.hcl-brand:hover {{ border-color: {GREEN}; }}
+.hcl-live {{ display: inline-flex; align-items: center; gap: .45rem; font-size: .86rem; color: {SLATE}; }}
+.hcl-live i {{ width: 8px; height: 8px; border-radius: 50%; background: #2E9D5B; animation: hcl-beat 2.4s ease-out infinite; }}
+.hcl-live.off i {{ background: #AAB3AE; animation: none; }}
+@keyframes hcl-beat {{ 0% {{ box-shadow: 0 0 0 0 rgba(46,157,91,.45); }} 70% {{ box-shadow: 0 0 0 7px rgba(46,157,91,0); }}
+  100% {{ box-shadow: 0 0 0 0 rgba(46,157,91,0); }} }}
+@media (prefers-reduced-motion: reduce) {{ .hcl-live i {{ animation: none; }} }}
+
+/* the city right now */
+.hcl-pulse {{ display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; margin: .3rem 0 1.15rem; }}
+.hcl-kpi {{ background: #fff; border: 1px solid {LINE}; border-left: 5px solid var(--tone); padding: .55rem .8rem .6rem; }}
+.hcl-kpi b {{ display: block; font-family: 'Barlow Condensed', Barlow, sans-serif; font-weight: 700; font-size: 2.15rem;
+  line-height: 1; color: {INK}; font-variant-numeric: tabular-nums; }}
+.hcl-kpi b.small {{ font-size: 1.45rem; padding-top: .35rem; }}
+.hcl-kpi span {{ display: block; font-size: .9rem; color: {INK}; margin-top: .3rem; line-height: 1.25; }}
+.hcl-kpi i {{ display: block; font-style: normal; font-size: .76rem; color: {SLATE}; margin-top: .15rem; }}
+@media (max-width: 1100px) {{ .hcl-pulse {{ grid-template-columns: repeat(3, minmax(0, 1fr)); }} }}
+@media (max-width: 560px) {{ .hcl-pulse {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }}
+  .hcl-kpi b {{ font-size: 1.8rem; }} }}
+
+/* busiest stretches: buttons drawn as a list */
+.st-key-hotspots {{ gap: 6px; }}
+.st-key-hotspots button {{ justify-content: flex-start; text-align: left; border-radius: 3px; border: 1px solid {LINE};
+  border-left: 5px solid {RED}; background: #fff; padding: .5rem .8rem; min-height: 0; }}
+.st-key-hotspots button:hover {{ border-color: {INK}; border-left-color: {RED}; color: {INK}; }}
+.st-key-hotspots button > div, .st-key-hotspots button [data-testid="stMarkdownContainer"] {{
+  justify-content: flex-start !important; text-align: left !important; width: 100%; }}
+.st-key-hotspots button p {{ font-size: .93rem; line-height: 1.35; text-align: left !important; }}
+.hcl-steps {{ margin: .1rem 0 .4rem; padding-left: 1.25rem; }}
+.hcl-steps li {{ margin-bottom: .25rem; }}
+.hcl-card {{ background: #fff; border: 1px solid {LINE}; border-left: 5px solid {GREEN}; padding: .65rem .9rem; margin: 1rem 0 .3rem; }}
+.hcl-card p {{ margin: 0; font-size: .92rem; line-height: 1.45; }}
+.hcl-card a {{ font-weight: 600; }}
+.hcl-foot {{ margin-top: 2.4rem; padding-top: .9rem; border-top: 1px solid {LINE}; font-size: .82rem; color: {SLATE};
+  line-height: 1.55; max-width: 120ch; }}
+.hcl-foot p {{ margin: 0 0 .4rem; }}
+.hcl-foot a {{ color: {INK}; }}
+.hcl-h {{ font-family: 'Barlow Condensed', Barlow, sans-serif; font-weight: 700; font-size: 1.35rem; color: {INK};
+  margin: .2rem 0 .3rem; }}
+.hcl-sub2 {{ font-family: 'Barlow Condensed', Barlow, sans-serif; font-weight: 600; font-size: 1.12rem; color: {INK};
+  margin: 1.1rem 0 .25rem; }}
 /* keep the map in view while the details panel scrolls (wide screens only) */
 @media (min-width: 900px) {{
   [data-testid="stColumn"]:has(.st-key-map_col) {{ position: sticky; top: 3.2rem; align-self: flex-start; }}
@@ -194,13 +243,28 @@ h1, h2, h3 {{ letter-spacing: .005em; }}
 
 
 # ---------------------------------------------------------------- header + search
-def header() -> None:
+def live_status(snap: dict) -> tuple[str, bool]:
+    rw = snap.get("roadworks")
+    if rw is None:
+        return "Connecting to the live road works feed…", True
+    if rw.status in ("ok", "empty"):
+        return f"Live: TomTom road works checked {ai.ist(rw.fetched_at)}, refreshed every 5 minutes", True
+    if rw.status == "not_configured":
+        return "Live road works are off: add a TomTom key", False
+    return "The live road works feed couldn't load just now", False
+
+
+def header(snap: dict) -> None:
     left, right = st.columns([1.55, 1], gap="large", vertical_alignment="bottom")
     with left:
+        line, on = live_status(snap)
         st.markdown(
+            '<div class="hcl-brandbar">'
+            f'<a class="hcl-brand" href="{portals.GEOINTEL}" target="_blank" title="Open maNOWj GeoIntel">ma<b>NOW</b>j GeoIntel</a>'
+            f'<span class="hcl-live{"" if on else " off"}"><i></i>{esc(line)}</span></div>'
             '<h1 class="hcl-title">Hyderabad Construction Live</h1>'
-            '<p class="hcl-sub">Click any spot in Hyderabad to see construction and road works there, '
-            "from live public sources, with an AI brief that names the source of every point.</p>",
+            '<p class="hcl-sub">Click any spot in Hyderabad to see road works, construction, satellite change and '
+            "site-plan news there, with an AI brief that names the source of every point.</p>",
             unsafe_allow_html=True,
         )
     with right:
@@ -219,6 +283,55 @@ def header() -> None:
             label = f"{h.name}, {h.detail}" if h.detail else h.name
             cols[i].button(label[:70], key=f"hit_{i}_{h.lat}_{h.lon}", width="stretch", on_click=pick,
                            args=(h.lat, h.lon))
+
+
+# ---------------------------------------------------------------- the city right now
+@st.cache_data(ttl=600, show_spinner=False, max_entries=8)
+def city_pulse(fetched_at: str, count: int, _geojson: dict) -> city.Pulse:
+    """Counts and busiest stretches for one copy of the TomTom feed (the copy's time is the cache key)."""
+    return city.pulse(_geojson)
+
+
+def pulse_for(snap: dict) -> city.Pulse | None:
+    rw = snap.get("roadworks")
+    if rw is None or rw.status not in ("ok", "empty") or rw.data is None:
+        return None
+    return city_pulse(rw.fetched_at, rw.data.feature_count, rw.data.geojson)
+
+
+def render_pulse(snap: dict) -> None:
+    rw, cons = snap.get("roadworks"), snap.get("construction")
+    pl = pulse_for(snap)
+
+    def num(v: int | None) -> str:
+        return "…" if v is None else f"{v:,}"
+
+    if pl is not None:
+        works, closed, planned = pl.works_now, pl.closures_now, pl.planned
+        rw_note = "TomTom, whole city"
+    else:
+        works = closed = planned = None
+        rw_note = "Loading…" if rw is None else ("Add a TomTom key" if rw.status == "not_configured" else "Couldn't load")
+    if cons is not None and cons.status in ("ok", "empty") and cons.data is not None:
+        sites, cons_note = cons.data.feature_count, "OpenStreetMap, whole city"
+    else:
+        sites, cons_note = None, "Loading…" if cons is None else "Couldn't load"
+    checked = ai.ist(rw.fetched_at) if rw is not None and rw.status in ("ok", "empty") else None
+    tiles = [
+        (AMBER, num(works), "", "Road works active now", rw_note),
+        (RED, num(closed), "", "Roads or lanes closed now", rw_note),
+        ("#D9730D", num(planned), "", "Works planned to start", rw_note),
+        (RUST, num(sites), "", "Construction mapped", cons_note),
+        (INK, esc(checked.split(", ")[-1].replace(" IST", "")) if checked else "…", "small", "Road works last checked",
+         "IST, refreshed every 5 minutes"),
+    ]
+    st.markdown(
+        '<div class="hcl-pulse" role="list" aria-label="Hyderabad right now">'
+        + "".join(f'<div class="hcl-kpi" role="listitem" style="--tone:{tone}"><b class="{cls}">{value}</b>'
+                  f"<span>{esc(label)}</span><i>{esc(note)}</i></div>" for tone, value, cls, label, note in tiles)
+        + "</div>",
+        unsafe_allow_html=True,
+    )
 
 
 # ---------------------------------------------------------------- city-wide layers (background)
@@ -359,21 +472,56 @@ def render_legend(snap: dict) -> None:
 
 
 # ---------------------------------------------------------------- right-hand panel
-def render_intro() -> None:
-    st.markdown("### Pick a spot")
-    st.markdown(
-        '<div class="hcl-intro">Click anywhere inside the Hyderabad area. For that spot you get:<ul>'
-        "<li>live road works and closures within 1.5 km (TomTom)</li>"
-        "<li>construction mapped within 500 m (OpenStreetMap)</li>"
-        "<li>a satellite before-and-after with a change reading (Sentinel-2)</li>"
-        "<li>projects from your RERA list and recent local news</li>"
-        "<li>an AI site brief that names the source of every point</li></ul></div>",
-        unsafe_allow_html=True,
-    )
-    st.caption("Or jump to a part of the city with a lot of new building:")
+def _md(s: str) -> str:
+    """Escapes the characters a button label would read as Markdown."""
+    for ch in "\\*_`[]":
+        s = s.replace(ch, "\\" + ch)
+    return s
+
+
+def render_intro(snap: dict) -> None:
+    st.markdown('<p class="hcl-h">Where to look first</p>', unsafe_allow_html=True)
+    pl = pulse_for(snap)
+    if pl is not None and pl.hotspots:
+        st.caption(f"Stretches with the most road works and closures within {pl.radius_m / 1000:g} km, from TomTom's "
+                   "live feed and named from its own road descriptions. Click one to open it.")
+        with st.container(key="hotspots"):
+            for i, h in enumerate(pl.hotspots):
+                name = h.label or f"{h.lat:.4f}° N, {h.lon:.4f}° E"
+                extra = [f"{h.closures} closed" if h.closures else "", f"{h.planned} planned" if h.planned else ""]
+                extra = [x for x in extra if x]
+                roads = f" on {', '.join(h.roads)}" if h.roads else ""
+                label = (f"**{_md(name)}**{_md(roads)}: {h.total} works and closures"
+                         + (f", {', '.join(extra)}" if extra else ""))
+                st.button(label, key=f"hot_{i}", width="stretch", on_click=select_point, args=(h.lat, h.lon, 15))
+    elif snap.get("roadworks") is None:
+        st.caption("Loading TomTom's live feed to find the busiest stretches…")
+    else:
+        st.caption("The busiest stretches appear here when the live road works feed is on.")
+
+    st.markdown('<p class="hcl-sub2">Growth areas</p>', unsafe_allow_html=True)
+    st.caption("Parts of the city with a lot of new building:")
     cols = st.columns(4)
     for i, name in enumerate(["Kokapet", "Tellapur", "Gachibowli", "Shamshabad"]):
         cols[i].button(name, key=f"jump_{name}", width="stretch", on_click=jump, args=(name,))
+
+    st.markdown('<p class="hcl-sub2">How it works</p>', unsafe_allow_html=True)
+    st.markdown(
+        '<ol class="hcl-steps">'
+        "<li>Click any spot on the map, search a place, or pick one above.</li>"
+        "<li>The app asks the live sources for that spot at the same moment: TomTom road works, OpenStreetMap "
+        "construction, a Sentinel-2 satellite before-and-after, your RERA list, local news and a live web search "
+        "for approvals and site plans.</li>"
+        "<li>GenAI writes a site brief from only that data, with a source on every point, and an automatic check "
+        "compares its figures with the sources.</li></ol>",
+        unsafe_allow_html=True,
+    )
+    st.markdown(
+        f'<div class="hcl-card"><p>Looking outside Hyderabad, or at a building\'s property type? '
+        f'<a href="{portals.GEOINTEL}" target="_blank">Open maNOWj GeoIntel</a>, which covers any place in the world.'
+        "</p></div>",
+        unsafe_allow_html=True,
+    )
 
 
 def get_results(p: tuple[float, float], fresh: bool = False) -> dict[str, SourceResult]:
@@ -410,13 +558,15 @@ def render_location(p, results) -> None:
     osm_link = f"https://www.openstreetmap.org/?mlat={p[0]}&mlon={p[1]}#map=17/{p[0]}/{p[1]}"
     gm_link = f"https://www.google.com/maps/search/?api=1&query={p[0]},{p[1]}"
     cop_link = f"https://browser.dataspace.copernicus.eu/?zoom=15&lat={p[0]}&lng={p[1]}"
+    gi_link = portals.geointel_link(p[0], p[1])
     left, right = st.columns([3.2, 1], vertical_alignment="bottom")
     left.markdown(
         f'<div class="hcl-loc"><h2>{esc(title)}</h2><p class="hcl-addr">{esc(addr)}</p>'
         f'<p class="hcl-addr"><span class="hcl-coords">{p[0]:.5f}° N, {p[1]:.5f}° E</span>'
         f'{", checked " + esc(ago(checked)) if checked else ""}. Open in '
-        f'<a href="{osm_link}" target="_blank">OpenStreetMap</a>, <a href="{gm_link}" target="_blank">Google Maps</a> or '
-        f'<a href="{cop_link}" target="_blank">Copernicus Browser</a>.</p></div>',
+        f'<a href="{osm_link}" target="_blank">OpenStreetMap</a>, <a href="{gm_link}" target="_blank">Google Maps</a>, '
+        f'<a href="{cop_link}" target="_blank">Copernicus Browser</a> or '
+        f'<a href="{gi_link}" target="_blank">maNOWj GeoIntel</a>.</p></div>',
         unsafe_allow_html=True,
     )
     if right.button("Check again", width="stretch", help="Ask the live sources again (the satellite check is kept)."):
@@ -449,6 +599,7 @@ def render_board(p, results) -> None:
                     "The AI brief needs a GenAI key. Add a free **GEMINI_API_KEY** to the app secrets "
                     "(or an OpenAI or Anthropic key). All the live data below still works without it."
                 )
+                report_button(p, results, None, None)
                 return
             entry = st.session_state.briefs.get(k)
             if entry is None or entry.get("again"):
@@ -460,6 +611,7 @@ def render_board(p, results) -> None:
                     except LLMError as e:
                         entry = {"error": str(e)}
                 st.session_state.briefs[k] = entry
+            g = None
             if "error" in entry:
                 st.error(f"The AI brief couldn't be written: {entry['error']}")
             else:
@@ -479,9 +631,12 @@ def render_board(p, results) -> None:
                 parts.append(f"Written {esc(ai.ist(entry['at']))} by {esc(entry['model'].replace(' · ', ', '))}.")
                 st.markdown('<div class="hcl-check">Automatic check: ' + " ".join(parts) + "</div>",
                             unsafe_allow_html=True)
-            if st.button("Write it again", key=f"regen_{k}", type="tertiary"):
+            c1, c2 = st.columns([1, 1.25], vertical_alignment="center")
+            if c1.button("Write it again", key=f"regen_{k}", type="tertiary"):
                 st.session_state.briefs[k] = {"again": True}
                 st.rerun()
+            with c2:
+                report_button(p, results, entry, g)
 
             chat = st.session_state.chats.setdefault(k, [])
             thread = st.container()  # keeps questions and answers above the input box
@@ -501,6 +656,18 @@ def render_board(p, results) -> None:
                                 answer = f"The AI couldn't answer: {e}"
                         st.markdown(answer)
                 chat.append((question, answer))
+
+
+def report_button(p, results, entry: dict | None, g) -> None:
+    place = results.get("place")
+    slug = (place.data.locality if place is not None and place.status == "ok" and place.data.locality else "spot")
+    slug = "".join(ch if ch.isalnum() else "-" for ch in slug.lower()).strip("-") or "spot"
+    st.download_button(
+        "Download site report", data=report.site_report(p[0], p[1], results, entry, g),
+        file_name=f"site-report-{slug}-{p[0]:.4f}-{p[1]:.4f}.md", mime="text/markdown", key=f"dl_{pkey(p)}",
+        icon=":material/download:", width="stretch",
+        help="The brief, the automatic check and every finding with its source and time, as a Markdown file.",
+    )
 
 
 def foot(res: SourceResult | None) -> None:
@@ -714,21 +881,51 @@ def tab_news(res) -> None:
     foot(res)
 
 
-def tab_verify() -> None:
+TOPIC_TONE = {"Approvals and plans": GREEN, "Construction": RUST, "Public works": AMBER, "Nearby": "#AAB3AE"}
+
+
+def tab_siteplans(p, results) -> None:
+    web = results.get("web")
+    place = results.get("place")
+    locality = place.data.locality if place is not None and place.status == "ok" else None
+    st.markdown('<p class="hcl-sub2" style="margin-top:.3rem">Live web search: approvals, site plans and works '
+                "named at this place</p>", unsafe_allow_html=True)
+    if status_note(web):
+        d = web.data
+        if d.widened:
+            st.markdown('<div class="hcl-note">Nothing from the last few months, so older stories are included. '
+                        "Check each date.</div>", unsafe_allow_html=True)
+        for h in d.hits:
+            when = ai.ist(h.published, with_time=False) or "date not given"
+            st.markdown(
+                f'<div class="hcl-item" style="--tone:{TOPIC_TONE.get(h.topic, LINE)}">'
+                f'<h4><a href="{esc(h.url)}" target="_blank">{esc(h.title)}</a></h4>'
+                f'<p class="muted">{esc(h.source)}, {esc(when)}. Found by the {esc(h.topic.lower())} search.</p></div>',
+                unsafe_allow_html=True,
+            )
+        names = d.place + (f" and {d.area}" if d.area else "")
+        st.caption(f"Searched Google News (India edition) the moment you clicked, for stories naming {names}. "
+                   "A headline about an approval is not the approved plan itself: open the portals below for that.")
+    foot(web)
+
+    st.markdown('<p class="hcl-sub2" style="margin-top:1.7rem">Where the approved site plans are kept</p>',
+                unsafe_allow_html=True)
     st.markdown(
-        '<div class="hcl-item" style="--tone:#AAB3AE"><h4>Building permissions</h4>'
-        "<p>Telangana's BuildNow portal issues building and layout permissions in the Hyderabad area. It replaced "
-        "TG-bPASS for new applications on 15 December 2025. Look up a permit by its BP number on the portal.</p>"
-        '<p><a href="https://buildnow.telangana.gov.in/" target="_blank">Open BuildNow</a></p></div>'
-        '<div class="hcl-item" style="--tone:#AAB3AE"><h4>Real-estate projects</h4>'
-        "<p>Check a project's registration and quarterly progress reports on the TG-RERA portal.</p>"
-        '<p><a href="https://rera.telangana.gov.in/" target="_blank">Open TG-RERA</a></p></div>'
-        '<div class="hcl-item" style="--tone:#AAB3AE"><h4>Civic body</h4>'
-        "<p>Since 11 February 2026 the old GHMC area is split into three corporations: Greater Hyderabad (GHMC), "
-        "Cyberabad (CMC) and Malkajgiri (MMC).</p></div>",
+        '<div class="hcl-note">Approved site plans and building permissions are not published as open data, so no '
+        "app can draw them on a map. They are kept on these official portals, which search by place name, survey "
+        "number or application number"
+        + (f": search for <b>{esc(locality)}</b>." if locality else ".") + "</div>",
         unsafe_allow_html=True,
     )
-    st.caption("These are fixed reference notes, not live data.")
+    for label, url, note in portals.SITE_PLAN_PORTALS:
+        st.markdown(
+            f'<div class="hcl-item" style="--tone:{GREEN}"><h4><a href="{esc(url)}" target="_blank">{esc(label)}</a></h4>'
+            f"<p>{esc(note)}</p></div>",
+            unsafe_allow_html=True,
+        )
+    st.markdown(f'<div class="hcl-item" style="--tone:#AAB3AE"><h4>Civic body</h4><p>{esc(portals.CIVIC_NOTE)}</p></div>',
+                unsafe_allow_html=True)
+    st.caption("The portal links are fixed reference links, not live data. The web search above is live.")
 
 
 def render_tabs(p, results) -> None:
@@ -737,32 +934,33 @@ def render_tabs(p, results) -> None:
         if r is None or r.status != "ok" or not r.data:
             return ""
         n = {"roadworks": lambda d: len(d.incidents), "osm": lambda d: len(d.sites),
-             "rera": lambda d: len(d.projects), "news": lambda d: len(d.articles)}.get(name)
+             "rera": lambda d: len(d.projects), "news": lambda d: len(d.articles),
+             "web": lambda d: len(d.hits)}.get(name)
         return f" ({n(r.data)})" if n else ""
 
-    tabs = st.tabs([f"Road works{count('roadworks')}", f"Sites{count('osm')}", "Satellite",
-                    f"RERA{count('rera')}", f"News{count('news')}", "Verify"])
+    tabs = st.tabs([f"Site plans{count('web')}", f"Road works{count('roadworks')}", f"Sites{count('osm')}",
+                    "Satellite", f"RERA{count('rera')}", f"News{count('news')}"])
     with tabs[0]:
-        tab_roadworks(results.get("roadworks"))
+        tab_siteplans(p, results)
     with tabs[1]:
-        tab_osm(results.get("osm"))
+        tab_roadworks(results.get("roadworks"))
     with tabs[2]:
-        tab_satellite(p, results.get("satellite"))
+        tab_osm(results.get("osm"))
     with tabs[3]:
-        tab_rera(p, results.get("rera"))
+        tab_satellite(p, results.get("satellite"))
     with tabs[4]:
-        tab_news(results.get("news"))
+        tab_rera(p, results.get("rera"))
     with tabs[5]:
-        tab_verify()
+        tab_news(results.get("news"))
 
 
-def render_panel() -> None:
+def render_panel(snap: dict) -> None:
     flash = st.session_state.pop("flash", None)
     if flash:
         st.warning(flash)
     p = st.session_state.point
     if p is None:
-        render_intro()
+        render_intro(snap)
         return
     results = get_results(p)
     render_location(p, results)
@@ -786,9 +984,10 @@ def render_sidebar() -> None:
         ("Satellite", "ready" if sat_src.configured() else "missing: add CDSE_CLIENT_ID and CDSE_CLIENT_SECRET"),
         ("OpenStreetMap", "ready" + ("" if config.setting("CONTACT_EMAIL") else " (add CONTACT_EMAIL, their policy asks for it)")),
         ("RERA list", rera_line),
+        ("Web search", "ready (Google News, no key needed)"),
     ]
     with st.sidebar:
-        st.markdown("### Setup")
+        st.markdown("### System status")
         for name, value in rows:
             st.markdown(f"**{name}**: {value}")
         st.markdown("### How the AI stays honest")
@@ -802,8 +1001,9 @@ def render_sidebar() -> None:
         st.markdown("### About")
         st.markdown(
             "Python, Streamlit, Folium and GenAI. Data: TomTom, OpenStreetMap, Copernicus Sentinel-2, GDELT and "
-            "your TG-RERA list. Don't copy data from this app into a client's map; follow each source's licence.\n\n"
-            "Built by Manoj Kumar Gudla."
+            "your TG-RERA list, plus a live Google News search. Don't copy data from this app into a client's map; "
+            "follow each source's licence.\n\n"
+            f"Built by Manoj Kumar Gudla, part of [maNOWj GeoIntel]({portals.GEOINTEL})."
         )
         if st.button("Clear cached data"):
             st.session_state.spots.clear()
@@ -811,17 +1011,32 @@ def render_sidebar() -> None:
             st.rerun()
 
 
+def footer() -> None:
+    st.markdown(
+        '<div class="hcl-foot">'
+        f'<p>Built by Manoj Kumar Gudla as part of <a href="{portals.GEOINTEL}" target="_blank">maNOWj GeoIntel</a>. '
+        "Python, Streamlit and GenAI, on public data only.</p>"
+        "<p>Road works © TomTom. Map and mapped construction © OpenStreetMap contributors, ODbL. Satellite pictures "
+        "contain modified Copernicus Sentinel data. News from GDELT and Google News, linked to their publishers. "
+        "RERA projects from your list of the TG-RERA register. Every section names its source and when it was "
+        "checked, and nothing is estimated.</p></div>",
+        unsafe_allow_html=True,
+    )
+
+
 # ---------------------------------------------------------------- page
 load_secrets()
 init_state()
 st.markdown(CSS, unsafe_allow_html=True)
-header()
 snapshot = layer_snapshot()
+header(snapshot)
+render_pulse(snapshot)
 col_map, col_panel = st.columns([1.42, 1], gap="large")
 with col_map:
     with st.container(key="map_col"):
         render_map(snapshot)
         render_legend(snapshot)
 with col_panel:
-    render_panel()
+    render_panel(snapshot)
+footer()
 render_sidebar()

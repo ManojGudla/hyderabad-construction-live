@@ -151,6 +151,25 @@ class News:
     articles: list[Article]
 
 
+# ---------- Live web search (site plans, approvals, construction) ----------
+@dataclass
+class WebHit:
+    title: str
+    source: str  # publisher, as Google News names it
+    url: str
+    published: str | None  # ISO time in UTC, or None when the feed gave no date
+    topic: str  # which search found it: "Approvals and plans", "Construction", ...
+
+
+@dataclass
+class WebSearch:
+    place: str
+    area: str | None
+    hits: list[WebHit]
+    searches: list[tuple[str, str]]  # (topic, query) exactly as sent
+    widened: bool = False  # True when nothing recent was found and the time limit was dropped
+
+
 # ---------- RERA ----------
 @dataclass
 class ReraProject:

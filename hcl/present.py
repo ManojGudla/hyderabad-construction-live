@@ -17,6 +17,7 @@ FRESHNESS = {
     "satellite": "New pass every ~5 days",
     "rera": "Your list, 1.5 km",
     "news": "Indexed within hours",
+    "web": "Searched on click",
 }
 
 
@@ -77,6 +78,9 @@ def tile_status(name: str, res: SourceResult | None) -> tuple[str, str]:
     if name == "news":
         n = len(d.articles) if d else 0
         return (f"{n} stories" if n else "No stories"), ("found" if n else "none")
+    if name == "web":
+        n = len(d.hits) if d else 0
+        return (f"{n} results" if n else "No results"), ("found" if n else "none")
     return res.status, "none"
 
 

@@ -60,3 +60,13 @@ RERA = SourceMeta(
     freshness="your-list",
     freshness_note="Builders file progress quarterly. Each row shows the date you last checked it on the portal.",
 )
+
+WEB = SourceMeta(
+    key="Web",
+    name="Google News search (live web search)",
+    url="https://news.google.com/",
+    licence="Headlines and links belong to their publishers",
+    freshness="live",
+    freshness_note="Searched the moment you clicked, newest first. Stories are matched by place name, so open each one "
+                   "to check it is about this spot.",
+)

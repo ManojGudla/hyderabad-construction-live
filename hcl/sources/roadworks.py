@@ -204,7 +204,7 @@ def city_layer() -> SourceResult:
             "type": "Feature",
             "properties": {"id": i.id, "category": i.category, "label": i.category_label,
                            "description": i.description, "from": i.from_ or "", "to": i.to or "",
-                           "when": i.time_validity or "present"},
+                           "roads": ", ".join(i.roads), "when": i.time_validity or "present"},
             "geometry": {"type": "Point", "coordinates": list(i.coordinates[0])} if len(i.coordinates) == 1
             else {"type": "LineString", "coordinates": [list(c) for c in i.coordinates]},
         }

@@ -2,7 +2,8 @@
 - an AI Site Brief with a source tag on every point,
 - answers to follow-up questions,
 - a visual comparison of the two satellite pictures,
-plus a simple automatic check that every figure in the brief exists in the source data."""
+plus a simple automatic check that every figure in the brief exists in the source data.
+The live web search (Google News) joins the facts under the tag [Web]."""
 
 from __future__ import annotations
 
@@ -19,7 +20,7 @@ from hcl.cache import ttl_cache
 from hcl.models import SourceResult
 
 IST = ZoneInfo(config.TIMEZONE)
-TAGS = ("TomTom", "OSM", "Sentinel-2", "RERA", "News")
+TAGS = ("TomTom", "OSM", "Sentinel-2", "RERA", "News", "Web")
 TAG_RE = re.compile(r"\[(?:%s)(?:\s*,\s*(?:%s))*\]" % ("|".join(map(re.escape, TAGS)), "|".join(map(re.escape, TAGS))))
 
 
@@ -143,6 +144,19 @@ def build_facts(lat: float, lon: float, results: dict[str, SourceResult]) -> dic
             ]
         sources.append(s)
 
+    web = results.get("web")
+    if web:
+        s = _source(web)
+        if web.data:
+            names = web.data.place + (f" and {web.data.area}" if web.data.area else "")
+            s["searched_for"] = f"stories about approvals, site plans, construction and public works naming {names}"
+            s["period"] = "any time (nothing recent was found)" if web.data.widened else "last 3 to 6 months"
+            s["items"] = [
+                {"headline": h.title, "publisher": h.source, "date": ist(h.published, with_time=False), "topic": h.topic}
+                for h in web.data.hits[:8]
+            ]
+        sources.append(s)
+
     return {"location": location, "sources": sources}
 
 
@@ -164,10 +178,10 @@ BRIEF_SYSTEM = """You are a careful GIS analyst. You write short site briefs abo
 
 Rules you must follow:
 1. Use ONLY the facts in the JSON you are given. Do not add outside knowledge, assumptions, estimates or numbers that are not in the JSON.
-2. End every bullet with the tag of the source it came from, in square brackets, exactly as in the JSON "tag" field: [TomTom], [OSM], [Sentinel-2], [RERA] or [News]. A bullet that uses two sources carries both tags.
+2. End every bullet with the tag of the source it came from, in square brackets, exactly as in the JSON "tag" field: [TomTom], [OSM], [Sentinel-2], [RERA], [News] or [Web]. A bullet that uses two sources carries both tags.
 3. Copy distances, dates and counts exactly as they appear in the JSON.
 4. A source whose status is "empty", "error" or "not_configured" belongs under Data gaps. An empty source never proves that there is no construction.
-5. Satellite readings are signals, not confirmation. News is matched by place name and may not be about this exact spot. Say so when you use them.
+5. Satellite readings are signals, not confirmation. News and Web headlines are matched by place name and may not be about this exact spot, and a headline about an approval is not the approved plan itself. Say so when you use them.
 6. Plain English, no hype, at most 170 words.
 
 Answer in exactly this Markdown layout:
@@ -184,7 +198,7 @@ Answer in exactly this Markdown layout:
 
 QA_SYSTEM = """You answer questions about construction activity at one map location in Hyderabad, India, using ONLY the facts JSON you are given.
 - If the facts do not contain the answer, reply: "The live data for this spot doesn't cover that." Then, if useful, name the source that could answer it.
-- After each claim, cite the source tag in square brackets: [TomTom], [OSM], [Sentinel-2], [RERA] or [News].
+- After each claim, cite the source tag in square brackets: [TomTom], [OSM], [Sentinel-2], [RERA], [News] or [Web].
 - Copy numbers and dates exactly. Never estimate or use outside knowledge.
 - Keep answers under 120 words, in plain English."""
 
