@@ -1,0 +1,264 @@
+"""GenAI features, all grounded in the live data fetched for one spot:
+- an AI Site Brief with a source tag on every point,
+- answers to follow-up questions,
+- a visual comparison of the two satellite pictures,
+plus a simple automatic check that every figure in the brief exists in the source data."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from dataclasses import dataclass, field
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from hcl import config
+from hcl.ai.llm import LLM
+from hcl.cache import ttl_cache
+from hcl.models import SourceResult
+
+IST = ZoneInfo(config.TIMEZONE)
+TAGS = ("TomTom", "OSM", "Sentinel-2", "RERA", "News")
+TAG_RE = re.compile(r"\[(?:%s)(?:\s*,\s*(?:%s))*\]" % ("|".join(map(re.escape, TAGS)), "|".join(map(re.escape, TAGS))))
+
+
+def ist(iso: str | None, with_time: bool = True) -> str | None:
+    """'2026-12-02T14:05:00Z' -> '2 Dec 2026, 7:35 pm IST' (or just the date)."""
+    if not iso:
+        return None
+    try:
+        if len(iso) == 10:
+            dt = datetime.fromisoformat(iso).replace(tzinfo=ZoneInfo("UTC"))
+            return f"{dt.day} {dt:%b %Y}"
+        dt = datetime.fromisoformat(iso.replace("Z", "+00:00")).astimezone(IST)
+    except ValueError:
+        return iso
+    if not with_time:
+        return f"{dt.day} {dt:%b %Y}"
+    hour = dt.hour % 12 or 12
+    return f"{dt.day} {dt:%b %Y}, {hour}:{dt:%M} {'am' if dt.hour < 12 else 'pm'} IST"
+
+
+# ---------- facts handed to the model ----------
+def _source(res: SourceResult) -> dict:
+    out = {
+        "tag": res.meta.key,
+        "source": res.meta.name,
+        "freshness": res.meta.freshness,
+        "status": res.status,
+        "checked_at": ist(res.fetched_at),
+    }
+    if res.as_of:
+        out["source_data_as_of"] = ist(res.as_of, with_time=len(res.as_of) > 10)
+    if res.message:
+        out["note"] = res.message
+    return out
+
+
+def build_facts(lat: float, lon: float, results: dict[str, SourceResult]) -> dict:
+    place = results.get("place")
+    osm = results.get("osm")
+    location = {"lat": lat, "lon": lon}
+    if place and place.status == "ok":
+        location.update(place=place.data.locality, address=place.data.display_name)
+    if osm and osm.data:
+        location["admin_areas_in_osm"] = [a.name for a in osm.data.admin_areas]
+
+    sources = []
+
+    rw = results.get("roadworks")
+    if rw:
+        s = _source(rw)
+        if rw.data:
+            s["search_radius"] = f"{rw.data.radius_m} m ({rw.data.radius_m / 1000:g} km)"
+            s["items"] = [
+                {
+                    "type": i.category_label,
+                    "description": i.description,
+                    "road": ", ".join(i.roads) or None,
+                    "from": i.from_, "to": i.to,
+                    "distance_m": i.distance_m,
+                    "state": "active now" if i.time_validity == "present" else "planned" if i.time_validity == "future" else None,
+                    "starts": ist(i.start_time), "ends": ist(i.end_time),
+                    "last_report": ist(i.last_report_time),
+                }
+                for i in rw.data.incidents[:8]
+            ]
+        sources.append(s)
+
+    if osm:
+        s = _source(osm)
+        if osm.data:
+            s["search_radius"] = f"{osm.data.radius_m} m ({osm.data.radius_m / 1000:g} km)"
+            s["items"] = [
+                {
+                    "type": x.label, "name": x.name, "distance_m": x.distance_m,
+                    "clicked_point_is_inside": x.inside or None,
+                    "details": dict(x.details) or None,
+                    "last_edited_in_osm": ist(x.last_edited, with_time=False),
+                }
+                for x in osm.data.sites[:8]
+            ]
+        sources.append(s)
+
+    sat = results.get("satellite")
+    if sat:
+        s = _source(sat)
+        if sat.data:
+            d = sat.data
+            if d.latest:
+                s["latest_clear_pass"] = {"date": ist(d.latest.date), "tile_cloud_pct": d.latest.cloud_cover}
+            if d.earlier:
+                s["pass_about_one_year_earlier"] = {"date": ist(d.earlier.date), "tile_cloud_pct": d.earlier.cloud_cover}
+            s["change_reading"] = {"level": d.reading.level, "headline": d.reading.headline, "detail": d.reading.detail}
+            s["area_used_for_indices_m"] = f"{d.stats_box_m} x {d.stats_box_m}"
+        sources.append(s)
+
+    rera = results.get("rera")
+    if rera:
+        s = _source(rera)
+        if rera.data:
+            s["search_radius"] = f"{rera.data.radius_m} m ({rera.data.radius_m / 1000:g} km)"
+            s["projects_in_your_list"] = rera.data.total_in_list
+            s["items"] = [
+                {
+                    "project": p.project_name, "rera_number": p.rera_number, "promoter": p.promoter,
+                    "type": p.project_type, "proposed_completion": p.proposed_completion, "status": p.status,
+                    "distance_m": p.distance_m, "checked_on_portal": p.checked_on,
+                }
+                for p in rera.data.projects[:8]
+            ]
+        sources.append(s)
+
+    news = results.get("news")
+    if news:
+        s = _source(news)
+        if news.data:
+            s["matched_place_name"] = news.data.place
+            s["period"] = "last 12 weeks"
+            s["items"] = [
+                {"title": a.title, "outlet": a.domain, "date": ist(a.seen_at, with_time=False)}
+                for a in news.data.articles[:8]
+            ]
+        sources.append(s)
+
+    return {"location": location, "sources": sources}
+
+
+def _clean(obj):
+    """Drop empty fields so the prompt stays short."""
+    if isinstance(obj, dict):
+        return {k: _clean(v) for k, v in obj.items() if v not in (None, "", [], {})}
+    if isinstance(obj, list):
+        return [_clean(v) for v in obj]
+    return obj
+
+
+def facts_json(facts: dict) -> str:
+    return json.dumps(_clean(facts), ensure_ascii=False, indent=1)
+
+
+# ---------- prompts ----------
+BRIEF_SYSTEM = """You are a careful GIS analyst. You write short site briefs about construction activity at one map location in Hyderabad, India, for a mapping team.
+
+Rules you must follow:
+1. Use ONLY the facts in the JSON you are given. Do not add outside knowledge, assumptions, estimates or numbers that are not in the JSON.
+2. End every bullet with the tag of the source it came from, in square brackets, exactly as in the JSON "tag" field: [TomTom], [OSM], [Sentinel-2], [RERA] or [News]. A bullet that uses two sources carries both tags.
+3. Copy distances, dates and counts exactly as they appear in the JSON.
+4. A source whose status is "empty", "error" or "not_configured" belongs under Data gaps. An empty source never proves that there is no construction.
+5. Satellite readings are signals, not confirmation. News is matched by place name and may not be about this exact spot. Say so when you use them.
+6. Plain English, no hype, at most 170 words.
+
+Answer in exactly this Markdown layout:
+**Headline:** one sentence on what is happening at or near this spot.
+
+**What the data shows**
+- 2 to 5 bullets
+
+**Check on the ground**
+- 1 to 3 bullets on what a field surveyor should verify here
+
+**Data gaps**
+- 1 to 3 bullets"""
+
+QA_SYSTEM = """You answer questions about construction activity at one map location in Hyderabad, India, using ONLY the facts JSON you are given.
+- If the facts do not contain the answer, reply: "The live data for this spot doesn't cover that." Then, if useful, name the source that could answer it.
+- After each claim, cite the source tag in square brackets: [TomTom], [OSM], [Sentinel-2], [RERA] or [News].
+- Copy numbers and dates exactly. Never estimate or use outside knowledge.
+- Keep answers under 120 words, in plain English."""
+
+IMAGES_SYSTEM = """You compare two true-colour Sentinel-2 satellite pictures of the same area. Pixels are 10 m, so single houses are not visible; large sites, cleared land, new roads and big buildings can be.
+Rules:
+- Describe only changes you can actually see, mainly near the white crosshair at the centre. If you cannot see a clear change, say so.
+- Say where in the frame (north, south-east, centre...). North is up.
+- Do not name buildings, companies or projects, and do not guess what is being built.
+- Clouds, haze or different light can look like change: mention them if present.
+- At most 110 words. Start with a one-line verdict: "Visible change", "No clear change" or "Can't tell"."""
+
+
+def _hash(*parts: str) -> str:
+    return hashlib.sha256("\x1f".join(parts).encode()).hexdigest()[:16]
+
+
+@ttl_cache(3600, keep=lambda r: bool(r))
+def _cached_generate(cache_key: str, llm: LLM, system: str, prompt: str) -> str:  # cache_key keeps entries apart
+    return llm.generate(system, prompt, max_tokens=4096)
+
+
+def write_brief(llm: LLM, facts: dict, fresh: bool = False) -> str:
+    fj = facts_json(facts)
+    prompt = f"Facts (JSON):\n```json\n{fj}\n```\nWrite the site brief."
+    call = _cached_generate.fresh if fresh else _cached_generate
+    return call(_hash("brief", llm.provider, llm.model, fj), llm, BRIEF_SYSTEM, prompt)
+
+
+def answer_question(llm: LLM, facts: dict, question: str, history: list[tuple[str, str]]) -> str:
+    fj = facts_json(facts)
+    past = "\n".join(f"Q: {q}\nA: {a}" for q, a in history[-4:])
+    prompt = (
+        f"Facts (JSON):\n```json\n{fj}\n```\n"
+        + (f"Earlier in this conversation:\n{past}\n\n" if past else "")
+        + f"Question: {question.strip()[:500]}"
+    )
+    return llm.generate(QA_SYSTEM, prompt, max_tokens=2048)
+
+
+def compare_images(llm: LLM, earlier: bytes, latest: bytes, earlier_date: str, latest_date: str, box_m: int) -> str:
+    prompt = (
+        f"Picture 1 (earlier) was taken on {earlier_date}. Picture 2 (latest) was taken on {latest_date}. "
+        f"Each covers {box_m / 1000:g} km x {box_m / 1000:g} km centred on the clicked point, marked with a white crosshair. "
+        "Compare them."
+    )
+    return llm.generate(IMAGES_SYSTEM, prompt, images=[earlier, latest], max_tokens=2048)
+
+
+# ---------- grounding check ----------
+NUM_RE = re.compile(r"(?<![\w.])\d[\d,]*(?:\.\d+)?")
+
+
+@dataclass
+class Grounding:
+    numbers_checked: int = 0
+    unmatched: list[str] = field(default_factory=list)
+    tags_used: list[str] = field(default_factory=list)
+    untagged_points: int = 0
+
+
+def grounding_check(text: str, facts: dict) -> Grounding:
+    """Every multi-digit number in the AI text must appear in the facts; every data bullet must carry a source tag."""
+    haystack = facts_json(facts).replace(",", "")
+    g = Grounding()
+    for m in NUM_RE.finditer(text):
+        plain = m.group(0).rstrip(".,").replace(",", "")
+        if len(plain.replace(".", "")) < 2:
+            continue  # single digits ("1 to 3", list numbering) are not worth checking
+        g.numbers_checked += 1
+        if plain not in haystack:
+            g.unmatched.append(m.group(0).rstrip(".,"))
+    g.tags_used = sorted({t for t in TAGS if f"[{t}" in text or f", {t}]" in text})
+    section = re.search(r"\*\*What the data shows\*\*(.*?)(?:\n\*\*|$)", text, re.S)
+    if section:
+        bullets = [ln for ln in section.group(1).splitlines() if ln.strip().startswith(("-", "*", "•"))]
+        g.untagged_points = sum(1 for b in bullets if not TAG_RE.search(b))
+    return g

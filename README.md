@@ -1,0 +1,153 @@
+# Hyderabad Construction Live
+
+Click any spot on the Hyderabad map and see what is being built or dug up there: live road works, construction
+mapped in OpenStreetMap, a satellite before-and-after with a change reading, projects from your TG-RERA list and
+local news. A GenAI **AI Site Brief** summarises it all. The AI may use only the data fetched for that spot and has
+to name the source of every point.
+
+Built with **Python** (Streamlit, Folium, requests) and **GenAI** (Google Gemini by default; OpenAI or Anthropic
+Claude with one setting).
+
+---
+
+## What a click shows
+
+| Section | Source | How fresh | Key needed |
+|---|---|---|---|
+| Road works, road closures, lane closures within 1.5 km | TomTom Traffic Incidents API | Live | Free TomTom key |
+| Construction mapped within 500 m (buildings, sites, roads, flyovers, metro) | OpenStreetMap via Overpass API | Minutes after volunteers edit | None |
+| Satellite pictures (latest vs. about a year ago) and a vegetation / built-up index trend | Copernicus Sentinel-2 (Copernicus Data Space Ecosystem) | New pass about every 5 days | Free Copernicus account |
+| Real-estate projects within 1.5 km | Your list of TG-RERA registered projects (`data/rera_projects.csv`) | As recent as your last check | None |
+| Recent news that mentions the place | GDELT DOC 2.0 API | Indexed within hours | None |
+| Address and admin areas | OpenStreetMap Nominatim / Overpass | | None |
+| **AI Site Brief**, follow-up questions, AI comparison of the two satellite pictures | Gemini / OpenAI / Claude | | Free Gemini key |
+
+The map also shows **every construction feature in OpenStreetMap across Hyderabad** and **every live TomTom road
+work or closure in the city**, so it is useful before you click anything.
+
+### How the AI is kept honest
+- The model only receives the data fetched for the spot, as JSON. No outside knowledge is allowed.
+- Every point must end with a source tag: `[TomTom]`, `[OSM]`, `[Sentinel-2]`, `[RERA]` or `[News]`.
+- An **automatic check** under the brief compares every figure in the AI text with the source data and flags any
+  figure it cannot find, plus any point without a source tag.
+- Empty sources are reported under *Data gaps*. They never count as proof that nothing is there.
+- The satellite reading compares the same months a year apart, so monsoon greening is not mistaken for construction,
+  and it is labelled as a signal, not a confirmation. The AI picture comparison is labelled as an interpretation.
+
+### What "real time" means here
+Only the TomTom feed is minute-by-minute. OpenStreetMap is as current as its mappers, Sentinel-2 passes every few
+days (clouds permitting), news is indexed within hours, and the RERA list is as current as you keep it. Every
+section in the app shows when it was checked and, where the source says, how old its data is.
+
+---
+
+## 1. Get the free keys (about 15 minutes)
+
+1. **Gemini (GenAI)**: sign in at <https://aistudio.google.com/apikey> and create an API key.
+   The free tier is enough for a demo. Google may use free-tier prompts to improve its products. This app only sends
+   public data, but never paste client or office data into it.
+2. **TomTom (live road works)**: create an account at <https://my.tomtom.com>, open **API & SDK Keys**
+   (<https://my.tomtom.com/keys>) and copy **My first API key**. No card is needed. The free plan gives 2,500 traffic-incident requests a month, so the app fetches
+   the whole city in one request at most every 5 minutes and answers every click from that copy.
+3. **Copernicus (satellite)**: register at <https://dataspace.copernicus.eu>. Then open
+   <https://shapps.dataspace.copernicus.eu/dashboard/#/account/settings>, go to **User settings > OAuth clients >
+   Create**, and copy the client ID and secret straight away (the secret is shown only once).
+4. **Contact email**: any email you read. OpenStreetMap's services ask every app to identify itself.
+
+## 2. Run it on your laptop
+
+```bash
+python -m venv .venv
+# Windows: .venv\Scripts\activate     Mac/Linux: source .venv/bin/activate
+pip install -r requirements.txt
+copy .streamlit\secrets.toml.example .streamlit\secrets.toml     # Mac/Linux: cp ...
+# open .streamlit/secrets.toml and paste your keys
+streamlit run app.py
+```
+
+The app opens at <http://localhost:8501>. Without keys it still runs: OpenStreetMap, news and RERA work, and the
+other sections tell you which key is missing.
+
+## 3. Put it online for free (Streamlit Community Cloud)
+
+1. Create a new GitHub repository (for example `hyderabad-construction-live`) and upload these files.
+   **Do not upload `.streamlit/secrets.toml`** (it is already in `.gitignore`).
+2. Go to <https://share.streamlit.io>, sign in with GitHub and click **Create app**.
+3. Choose the repository, branch `main` and main file `app.py`.
+4. Open **Advanced settings**, pick Python 3.12, and paste the contents of your `secrets.toml` into **Secrets**.
+5. Click **Deploy**. You get a link like `https://<name>.streamlit.app` to share with your manager.
+
+A shared link can open a spot directly: the address bar updates to `?lat=…&lon=…` when you click.
+
+## 4. Fill your RERA list
+
+Open `data/rera_projects.csv` (Excel or Google Sheets work) and add one row per project from the
+[TG-RERA portal](https://rera.telangana.gov.in/):
+
+| Column | Example |
+|---|---|
+| `rera_number` | the registration number shown on the portal |
+| `project_name` | project name |
+| `promoter` | builder / promoter |
+| `project_type` | Residential, Commercial, Mixed, Plotted |
+| `locality` | Kokapet |
+| `latitude`, `longitude` | click the site in this app and copy the coordinates shown under the place name |
+| `proposed_completion` | date from the portal |
+| `status` | as shown on the portal |
+| `rera_url` | link to the project page (optional) |
+| `checked_on` | the date you checked the portal, e.g. 2026-12-02 |
+
+Rows without a RERA number, name or coordinates inside Hyderabad are skipped. To edit the list without redeploying,
+keep it in a Google Sheet, share it as *Anyone with the link can view*, and set
+`RERA_CSV_URL = "https://docs.google.com/spreadsheets/d/<sheet id>/export?format=csv"` in the secrets.
+
+## 5. A three-minute demo
+
+1. Open the app. Point out the orange construction areas and the amber/red road works across the city.
+2. Click **Kokapet** (or any busy spot). The progress list shows each live source answering.
+3. Read the **AI Site Brief** aloud, then point at the source tags and the automatic check line under it.
+4. Ask a question in the box, e.g. *"Is any road closed near here, and since when?"*
+5. Open **Satellite**: before/after pictures, the index trend, then **Compare the two pictures with AI**.
+6. Open the sidebar (top-left arrow) to show the setup status and the honesty rules.
+
+---
+
+## Project layout
+
+```
+app.py                     Streamlit page: map, details panel, AI brief
+hcl/config.py              Hyderabad bounds, search radii, settings
+hcl/spot.py                Fetches all sources for one point in parallel
+hcl/layers.py              City-wide map layers, loaded in the background
+hcl/sources/               One module per data source (place, osm, roadworks, satellite, news, rera)
+hcl/ai/llm.py              Gemini / OpenAI / Claude behind one small interface
+hcl/ai/brief.py            Facts for the model, prompts, Q&A, picture comparison, grounding check
+hcl/present.py             Formatting and the crosshair / scale bar drawn on satellite pictures
+data/rera_projects.csv     Your TG-RERA list
+tests/test_parsers.py      Offline tests for every parser (run: pytest)
+```
+
+## Settings (secrets or environment variables)
+
+| Name | Needed for |
+|---|---|
+| `GEMINI_API_KEY` | AI brief (default provider) |
+| `AI_PROVIDER` | `gemini`, `openai` or `anthropic` when you have more than one key |
+| `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | other providers |
+| `GEMINI_MODEL`, `OPENAI_MODEL`, `ANTHROPIC_MODEL` | model override (defaults: `gemini-3.8-flash` with fallbacks, `gpt-5.4-mini`, `claude-haiku-5-5`) |
+| `TOMTOM_API_KEY` | live road works |
+| `CDSE_CLIENT_ID`, `CDSE_CLIENT_SECRET` | satellite |
+| `CONTACT_EMAIL` | identifies the app to OpenStreetMap services |
+| `RERA_CSV_URL` | optional Google Sheet CSV instead of the file in the repo |
+
+## Notes and limits
+- Public OpenStreetMap tile and Overpass servers are for light use. For heavy use, switch to a paid tile and
+  Overpass provider.
+- TomTom's coverage of road works in India depends on its data partners; an empty result means TomTom reports
+  nothing, not that the road is clear.
+- Sentinel-2 pixels are 10 m, so it sees large sites, cleared land and new roads, not single houses.
+- Licences: OpenStreetMap data is ODbL; Sentinel-2 data is free and open (attribution included); TomTom and news
+  content stay with their owners. Don't copy data from this app into a client's map database.
+- Fonts: Barlow, Barlow Condensed and IBM Plex Mono (SIL Open Font License), bundled in `static/fonts`.
+
+Built by Manoj Kumar Gudla.
