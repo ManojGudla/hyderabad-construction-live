@@ -114,3 +114,22 @@ def test_site_report_lists_every_section_and_the_portals():
     assert "HMDA clears layout plan for Kokapet towers. The Hindu, 30 Nov 2026." in text
     assert "https://rerait.telangana.gov.in/SearchList/Search" in text
     assert "lat=17.39512&lon=78.33021" in text and "Not checked." in text  # sources that were never asked
+
+
+def test_news_falls_back_to_google_news_when_gdelt_fails(monkeypatch):
+    from hcl.sources import news
+
+    def gdelt_down(*a, **k):
+        raise SourceError("GDELT asked to slow down. Try again in a few seconds.")
+
+    monkeypatch.setattr(news, "request", gdelt_down)
+    monkeypatch.setattr(web, "_get", lambda q, d, topic: web.parse_feed(RSS, topic))
+    r = news.for_place.fresh("Backuppet")
+    assert r.status == "ok" and r.meta is meta.NEWS_BACKUP and r.data.articles[0].domain == "Telangana Today"
+
+    def google_down(*a, **k):
+        raise SourceError("Google News returned 503.")
+
+    monkeypatch.setattr(web, "_get", google_down)
+    r = news.for_place.fresh("Backuppet")
+    assert r.status == "error" and "also failed" in r.message

@@ -9,30 +9,51 @@ Run locally:  streamlit run app.py
 
 from __future__ import annotations
 
+import hashlib
 import html
 import os
+import sys
 import time
 from datetime import datetime
 from pathlib import Path
 
-import altair as alt
-import folium
-import pandas as pd
-import streamlit as st
-from streamlit_folium import st_folium
-
-from hcl import city, config, layers, portals, report
-from hcl.ai import brief as ai
-from hcl.ai.llm import PROVIDER_NAMES, LLMError, get_llm
-from hcl.http import now_iso
-from hcl.models import SourceResult
-from hcl.present import FRESHNESS, ago, distance, source_line, tile_status, with_crosshair
-from hcl.sources import place as place_src
-from hcl.sources import rera as rera_src
-from hcl.sources import satellite as sat_src
-from hcl.spot import fetch_all
-
 HERE = Path(__file__).resolve().parent
+
+
+def _load_fresh_code() -> None:
+    """After a push, Streamlit Cloud runs the new app.py but keeps the old hcl modules in memory, so the app
+    would run half old and half new. When any hcl file has changed, forget them all so they load again."""
+    digest = hashlib.sha1()
+    for f in sorted((HERE / "hcl").rglob("*.py")):
+        digest.update(f.read_bytes())
+    version = digest.hexdigest()
+    loaded = sys.modules.get("hcl")
+    if loaded is not None and getattr(loaded, "CODE_VERSION", None) != version:
+        for name in [m for m in sys.modules if m == "hcl" or m.startswith("hcl.")]:
+            del sys.modules[name]
+    import hcl
+
+    hcl.CODE_VERSION = version
+
+
+_load_fresh_code()
+
+import altair as alt  # noqa: E402
+import folium  # noqa: E402
+import pandas as pd  # noqa: E402
+import streamlit as st  # noqa: E402
+from streamlit_folium import st_folium  # noqa: E402
+
+from hcl import city, config, layers, locate, portals, report  # noqa: E402
+from hcl.ai import brief as ai  # noqa: E402
+from hcl.ai.llm import PROVIDER_NAMES, LLMError, get_llm  # noqa: E402
+from hcl.http import now_iso  # noqa: E402
+from hcl.models import SourceResult  # noqa: E402
+from hcl.present import FRESHNESS, ago, distance, source_line, tile_status, with_crosshair  # noqa: E402
+from hcl.sources import place as place_src  # noqa: E402
+from hcl.sources import rera as rera_src  # noqa: E402
+from hcl.sources import satellite as sat_src  # noqa: E402
+from hcl.spot import fetch_all  # noqa: E402
 
 # Palette
 INK, SLATE, LINE = "#1F2428", "#5B646B", "#D3D8D5"
@@ -91,6 +112,9 @@ def init_state() -> None:
     ss.setdefault("chats", {})
     ss.setdefault("compare", {})
     ss.setdefault("layer_snapshot", {})
+    ss.setdefault("search_hits", None)  # results waiting for a pick
+    ss.setdefault("search_msg", None)  # (level, text) shown under the search box
+    ss.setdefault("located", None)  # how the current spot was found, when it came from the search box
     if ss.point is None and "lat" in st.query_params and "lon" in st.query_params:
         try:
             lat, lon = float(st.query_params["lat"]), float(st.query_params["lon"])
@@ -110,10 +134,40 @@ def select_point(lat: float, lon: float, zoom: int | None = None) -> None:
     st.query_params.update(lat=f"{ss.point[0]:.5f}", lon=f"{ss.point[1]:.5f}")
 
 
-def pick(lat: float, lon: float) -> None:
-    """Button callback: go to a search result and clear the search box."""
-    select_point(lat, lon, zoom=15)
+def go(hit: locate.Located, typed: str, note: str | None) -> None:
+    zoom = 17 if hit.exact or hit.kind == "house number" else 16 if hit.kind in ("place", "street") else 15
+    select_point(hit.lat, hit.lon, zoom=zoom)
+    st.session_state.located = {"point": pkey(st.session_state.point), "typed": typed, "kind": hit.kind,
+                                "label": hit.label, "precision": hit.precision, "source": hit.source, "note": note}
     st.session_state.search_q = ""
+    st.session_state.search_hits = None
+    st.session_state.search_msg = None
+
+
+def on_search() -> None:
+    """Runs when the search box changes (Enter or leaving the box)."""
+    ss = st.session_state
+    q = (ss.search_q or "").strip()
+    ss.search_hits, ss.search_msg = None, None
+    if len(q) < 3:
+        return
+    try:
+        res = locate.find(q)
+    except Exception as e:  # noqa: BLE001 - shown to the user
+        ss.search_msg = ("warning", f"Search is unavailable right now ({e}). Try again, or paste coordinates.")
+        return
+    if res.error:
+        ss.search_msg = ("warning", res.error)
+    elif len(res.hits) == 1 and res.hits[0].exact:  # coordinates, a plus code or a map link: go straight there
+        go(res.hits[0], q, res.note)
+    elif res.hits:
+        ss.search_hits = {"typed": q, "note": res.note, "hits": res.hits}
+
+
+def pick_hit(i: int) -> None:
+    found = st.session_state.search_hits
+    if found and i < len(found["hits"]):
+        go(found["hits"][i], found["typed"], found["note"])
 
 
 def jump(name: str) -> None:
@@ -139,8 +193,32 @@ def esc(s) -> str:
 
 CSS = f"""
 <style>
-.block-container {{ padding-top: 3.4rem; padding-bottom: 2.5rem; max-width: 1560px; }}
-[data-testid="stHeader"] {{ background: transparent; }}
+.block-container {{ padding-top: 3.2rem; padding-bottom: 2.5rem; max-width: 1560px; }}
+
+/* app bar: the site-board green band at the top */
+.st-key-appbar {{ background: {GREEN}; border-radius: 4px; padding: 1rem 1.35rem 1.35rem; margin-bottom: .35rem; }}
+.st-key-appbar .hcl-title {{ margin-top: -.15rem; }}
+.st-key-appbar .hcl-title {{ color: #fff; font-size: 2.3rem; }}
+.st-key-appbar .hcl-sub {{ color: #CFE0D6; margin: .4rem 0 0; }}
+.st-key-appbar .hcl-live {{ color: #D9E8DF; }}
+.st-key-appbar .hcl-live i {{ background: #7BE0A3; }}
+.st-key-appbar .hcl-live.off i {{ background: #AAB3AE; }}
+.st-key-appbar .hcl-brand {{ border-color: #fff; }}
+.st-key-appbar [data-testid="stWidgetLabel"] p {{ color: #E7F1EA; font-weight: 500; }}
+.st-key-appbar [data-testid="stTooltipIcon"] {{ color: #E7F1EA; }}
+.st-key-appbar [data-testid="stTooltipIcon"] svg, .st-key-appbar [data-testid="stTooltipHoverTarget"] svg {{
+  stroke: #E7F1EA; color: #E7F1EA; }}
+.st-key-appbar [data-testid="stTextInputRootElement"] {{ border-color: #fff; background: #fff; min-height: 2.9rem; }}
+.st-key-appbar [data-testid="stTextInputRootElement"] input {{ font-size: 1.02rem; }}
+
+/* white cards for the map and the panel */
+.st-key-map_col, .st-key-intro_card, .st-key-spot_head, .st-key-detail_tabs {{ background: #fff; border: 1px solid {LINE};
+  border-radius: 4px; }}
+.st-key-map_col {{ padding: .55rem .55rem .7rem; }}
+.st-key-intro_card, .st-key-spot_head {{ padding: .9rem 1.05rem 1rem; }}
+.st-key-detail_tabs {{ padding: .35rem 1.05rem 1rem; }}
+.st-key-spot_head .hcl-strip {{ margin-bottom: .2rem; }}
+.st-key-spot_head .hcl-tile {{ background: #F7F8F7; }}
 h1, h2, h3 {{ letter-spacing: .005em; }}
 .hcl-title {{ font-family: 'Barlow Condensed', Barlow, sans-serif; font-weight: 700; font-size: 2.55rem;
   line-height: .95; color: {INK}; margin: 0; }}
@@ -221,6 +299,14 @@ h1, h2, h3 {{ letter-spacing: .005em; }}
 .st-key-hotspots button > div, .st-key-hotspots button [data-testid="stMarkdownContainer"] {{
   justify-content: flex-start !important; text-align: left !important; width: 100%; }}
 .st-key-hotspots button p {{ font-size: .93rem; line-height: 1.35; text-align: left !important; }}
+.st-key-search_hits {{ gap: 6px; margin-bottom: .6rem; }}
+.st-key-search_hits button {{ justify-content: flex-start; text-align: left; border-radius: 3px; border: 1px solid {LINE};
+  border-left: 5px solid {GREEN}; background: #fff; padding: .45rem .8rem; min-height: 0; }}
+.st-key-search_hits button > div, .st-key-search_hits button [data-testid="stMarkdownContainer"] {{
+  justify-content: flex-start !important; text-align: left !important; width: 100%; }}
+.st-key-search_hits button p {{ font-size: .9rem; line-height: 1.35; text-align: left !important; }}
+.hcl-found {{ background: #E7F1EA; border-left: 3px solid {GREEN}; padding: .3rem .55rem; margin: .1rem 0 .4rem !important;
+  color: {INK} !important; }}
 .hcl-steps {{ margin: .1rem 0 .4rem; padding-left: 1.25rem; }}
 .hcl-steps li {{ margin-bottom: .25rem; }}
 .hcl-card {{ background: #fff; border: 1px solid {LINE}; border-left: 5px solid {GREEN}; padding: .65rem .9rem; margin: 1rem 0 .3rem; }}
@@ -255,7 +341,13 @@ def live_status(snap: dict) -> tuple[str, bool]:
 
 
 def header(snap: dict) -> None:
-    left, right = st.columns([1.55, 1], gap="large", vertical_alignment="bottom")
+    with st.container(key="appbar"):
+        _header_body(snap)
+    render_search_results()
+
+
+def _header_body(snap: dict) -> None:
+    left, right = st.columns([1.55, 1], gap="large", vertical_alignment="center")
     with left:
         line, on = live_status(snap)
         st.markdown(
@@ -268,21 +360,24 @@ def header(snap: dict) -> None:
             unsafe_allow_html=True,
         )
     with right:
-        q = st.text_input("Find a place in Hyderabad", placeholder="Kokapet, Gachibowli, Uppal…", key="search_q")
-    if q and len(q.strip()) >= 3:
-        try:
-            hits = place_src.search(q.strip())
-        except Exception as e:  # noqa: BLE001 - show any search problem as a message
-            st.warning(f"Search is unavailable right now ({e}).")
-            return
-        if not hits:
-            st.info(f"No place called “{q.strip()}” was found inside the Hyderabad area.")
-            return
-        cols = st.columns(min(len(hits), 4))
-        for i, h in enumerate(hits[:4]):
-            label = f"{h.name}, {h.detail}" if h.detail else h.name
-            cols[i].button(label[:70], key=f"hit_{i}_{h.lat}_{h.lon}", width="stretch", on_click=pick,
-                           args=(h.lat, h.lon))
+        st.text_input("Search Hyderabad", key="search_q", on_change=on_search, placeholder="Search Hyderabad",
+                      label_visibility="collapsed", icon=":material/search:")
+
+
+def render_search_results() -> None:
+    ss = st.session_state
+    if ss.search_msg:
+        level, text = ss.search_msg
+        (st.warning if level == "warning" else st.info)(text)
+    found = ss.search_hits
+    if not found:
+        return
+    st.caption(f"Results for “{found['typed']}”. Each one says how exact it is; pick one to open it."
+               + (f" {found['note']}" if found["note"] else ""))
+    with st.container(key="search_hits"):
+        for i, h in enumerate(found["hits"]):
+            st.button(f"**{_md(h.label)}**: {_md(h.precision)}. {_md(h.source)}", key=f"hit_{i}", width="stretch",
+                      on_click=pick_hit, args=(i,))
 
 
 # ---------------------------------------------------------------- the city right now
@@ -462,9 +557,10 @@ def render_legend(snap: dict) -> None:
             lines.append(f"{title}: off. {res.message}")
         else:
             lines.append(f"{title}: couldn't load. {res.message}")
-    c1, c2 = st.columns([4, 1], vertical_alignment="center")
+    c1, c2 = st.columns([3, 1.1], vertical_alignment="center")
     c1.markdown('<div class="hcl-layers">' + "<br>".join(esc(x) for x in lines) + "</div>", unsafe_allow_html=True)
-    if len(snap) == 2 and c2.button("Refresh layers", width="stretch"):
+    if len(snap) == 2 and c2.button("Refresh", icon=":material/refresh:", width="stretch",
+                                    help="Load the city-wide construction and road works layers again."):
         st.session_state.layer_snapshot = {}
         for n in ("construction", "roadworks"):
             layers.start(n, refresh_after_s=0)
@@ -501,14 +597,17 @@ def render_intro(snap: dict) -> None:
 
     st.markdown('<p class="hcl-sub2">Growth areas</p>', unsafe_allow_html=True)
     st.caption("Parts of the city with a lot of new building:")
-    cols = st.columns(4)
-    for i, name in enumerate(["Kokapet", "Tellapur", "Gachibowli", "Shamshabad"]):
-        cols[i].button(name, key=f"jump_{name}", width="stretch", on_click=jump, args=(name,))
+    for row in (["Kokapet", "Tellapur"], ["Gachibowli", "Shamshabad"]):
+        cols = st.columns(2)
+        for i, name in enumerate(row):
+            cols[i].button(name, key=f"jump_{name}", width="stretch", on_click=jump, args=(name,),
+                           icon=":material/location_on:")
 
     st.markdown('<p class="hcl-sub2">How it works</p>', unsafe_allow_html=True)
     st.markdown(
         '<ol class="hcl-steps">'
-        "<li>Click any spot on the map, search a place, or pick one above.</li>"
+        "<li>Click any spot on the map, or search for it at the top. A place name, an address with a house "
+        "number, coordinates, a plus code or a Google Maps link all work.</li>"
         "<li>The app asks the live sources for that spot at the same moment: TomTom road works, OpenStreetMap "
         "construction, a Sentinel-2 satellite before-and-after, your RERA list, local news and a live web search "
         "for approvals and site plans.</li>"
@@ -559,9 +658,14 @@ def render_location(p, results) -> None:
     gm_link = f"https://www.google.com/maps/search/?api=1&query={p[0]},{p[1]}"
     cop_link = f"https://browser.dataspace.copernicus.eu/?zoom=15&lat={p[0]}&lng={p[1]}"
     gi_link = portals.geointel_link(p[0], p[1])
-    left, right = st.columns([3.2, 1], vertical_alignment="bottom")
+    loc = st.session_state.located
+    found_line = ""
+    if loc and loc.get("point") == pkey(p):
+        found_line = (f'<p class="hcl-addr hcl-found">You searched “{esc(loc["typed"])}”. {esc(loc["precision"])}. '
+                      f'Source: {esc(loc["source"])}.' + (f' {esc(loc["note"])}' if loc.get("note") else "") + "</p>")
+    left, right = st.columns([2.5, 1.1], vertical_alignment="bottom")
     left.markdown(
-        f'<div class="hcl-loc"><h2>{esc(title)}</h2><p class="hcl-addr">{esc(addr)}</p>'
+        f'<div class="hcl-loc"><h2>{esc(title)}</h2>{found_line}<p class="hcl-addr">{esc(addr)}</p>'
         f'<p class="hcl-addr"><span class="hcl-coords">{p[0]:.5f}° N, {p[1]:.5f}° E</span>'
         f'{", checked " + esc(ago(checked)) if checked else ""}. Open in '
         f'<a href="{osm_link}" target="_blank">OpenStreetMap</a>, <a href="{gm_link}" target="_blank">Google Maps</a>, '
@@ -569,7 +673,8 @@ def render_location(p, results) -> None:
         f'<a href="{gi_link}" target="_blank">maNOWj GeoIntel</a>.</p></div>',
         unsafe_allow_html=True,
     )
-    if right.button("Check again", width="stretch", help="Ask the live sources again (the satellite check is kept)."):
+    if right.button("Check again", icon=":material/sync:", width="stretch",
+                    help="Ask the live sources again (the satellite check is kept)."):
         get_results(p, fresh=True)  # reruns the page when done
 
 
@@ -614,6 +719,8 @@ def render_board(p, results) -> None:
             g = None
             if "error" in entry:
                 st.error(f"The AI brief couldn't be written: {entry['error']}")
+                st.caption("Everything else on this page is live data and still works. Try the brief again in a "
+                           "minute.")
             else:
                 st.markdown(entry["text"])
                 g = ai.grounding_check(entry["text"], facts)
@@ -632,7 +739,8 @@ def render_board(p, results) -> None:
                 st.markdown('<div class="hcl-check">Automatic check: ' + " ".join(parts) + "</div>",
                             unsafe_allow_html=True)
             c1, c2 = st.columns([1, 1.25], vertical_alignment="center")
-            if c1.button("Write it again", key=f"regen_{k}", type="tertiary"):
+            if c1.button("Try again" if "error" in entry else "Write it again", key=f"regen_{k}",
+                         icon=":material/refresh:", width="stretch"):
                 st.session_state.briefs[k] = {"again": True}
                 st.rerun()
             with c2:
@@ -960,14 +1068,18 @@ def render_panel(snap: dict) -> None:
         st.warning(flash)
     p = st.session_state.point
     if p is None:
-        render_intro(snap)
+        with st.container(key="intro_card"):
+            render_intro(snap)
         return
     results = get_results(p)
-    render_location(p, results)
-    render_strip(results)
+    with st.container(key="spot_head"):
+        render_location(p, results)
+        render_strip(results)
+    st.write("")
     render_board(p, results)
     st.write("")
-    render_tabs(p, results)
+    with st.container(key="detail_tabs"):
+        render_tabs(p, results)
 
 
 # ---------------------------------------------------------------- sidebar

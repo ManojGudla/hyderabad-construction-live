@@ -13,6 +13,15 @@ Claude with one setting).
 
 ---
 
+## Search for any spot
+
+The search bar takes anything people paste: a place or POI name, an address with a house number, coordinates in any
+common format (`17.4486, 78.3908`, `78.3908, 17.4486`, `17°26'55"N 78°23'27"E`), a Google plus code from a Google
+address (`C9XR+C8 Hyderabad`), or a Google Maps link, including short share links. Coordinates, plus codes and links
+go straight to the exact point. Names and addresses are looked up in two free OpenStreetMap geocoders (Nominatim and
+Photon); when OpenStreetMap doesn't hold a house or plot number, the search steps down to the street, the area or
+the PIN code and says which level it matched.
+
 ## What a click shows
 
 | Section | Source | How fresh | Key needed |
@@ -135,6 +144,7 @@ hcl/sources/               One module per data source (place, osm, roadworks, sa
 hcl/city.py                City pulse: live counts and the busiest stretches from the TomTom city feed
 hcl/portals.py             Official portals that hold approved site plans, and the maNOWj GeoIntel link
 hcl/report.py              The downloadable site report
+hcl/locate.py              The search bar: coordinates, plus codes, Google links, names and addresses
 hcl/ai/llm.py              Gemini / OpenAI / Claude behind one small interface
 hcl/ai/brief.py            Facts for the model, prompts, Q&A, picture comparison, grounding check
 hcl/present.py             Formatting and the crosshair / scale bar drawn on satellite pictures

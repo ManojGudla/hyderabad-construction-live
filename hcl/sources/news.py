@@ -1,4 +1,5 @@
-"""Recent news that mentions the clicked place, from the GDELT DOC 2.0 API."""
+"""Recent news that mentions the clicked place, from the GDELT DOC 2.0 API, with Google News as a backup
+when GDELT does not answer (it often slows down or refuses cloud servers)."""
 
 from __future__ import annotations
 
@@ -43,6 +44,26 @@ def parse_articles(body) -> list[Article]:
     return out
 
 
+def _backup(place: str, problem: str, started: float) -> SourceResult:
+    """Google News search for the same words, used only when GDELT failed. Says so in the source name."""
+    from hcl.sources import web  # late import: web imports nothing from here, but keeps start-up light
+
+    words = " OR ".join(TOPIC_WORDS)
+    query = f"{web.quoted(place)} Hyderabad ({words})"
+    try:
+        hits = web.merge([web._get(query, 84, "News")])
+    except SourceError as e:
+        return SourceResult("error", meta.NEWS, now_iso(), message=f"{problem} The backup, Google News, also failed: {e}",
+                            seconds=time.time() - started)
+    articles = [Article(title=h.title, url=h.url, domain=h.source, seen_at=h.published) for h in hits]
+    data = News(place=place, query=query, articles=articles)
+    took = time.time() - started
+    if not articles:
+        return SourceResult("empty", meta.NEWS_BACKUP, now_iso(), data=data, seconds=took,
+                            message=f"No news in the last 12 weeks mentions {place} together with construction words.")
+    return SourceResult("ok", meta.NEWS_BACKUP, now_iso(), data=data, seconds=took)
+
+
 @ttl_cache(1800, keep=ok_result)
 def for_place(place: str | None) -> SourceResult:
     if not place:
@@ -63,7 +84,7 @@ def for_place(place: str | None) -> SourceResult:
                 raise SourceError("GDELT asked to slow down. Try again in a few seconds.")
             raise SourceError((r.text or "GDELT sent an unexpected answer.")[:160])
     except SourceError as e:
-        return SourceResult("error", meta.NEWS, now_iso(), message=str(e), seconds=time.time() - started)
+        return _backup(place, str(e), started)
     articles = parse_articles(body)
     data = News(place=place, query=query, articles=articles)
     took = time.time() - started

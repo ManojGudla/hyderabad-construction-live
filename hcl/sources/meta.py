@@ -70,3 +70,13 @@ WEB = SourceMeta(
     freshness_note="Searched the moment you clicked, newest first. Stories are matched by place name, so open each one "
                    "to check it is about this spot.",
 )
+
+NEWS_BACKUP = SourceMeta(
+    key="News",
+    name="Google News search (GDELT did not answer)",
+    url="https://news.google.com/",
+    licence="Headlines link to the original publishers",
+    freshness="near-real-time",
+    freshness_note="GDELT did not answer, so these stories come from Google News, matched by the place name, so a "
+                   "story may not be about this exact spot.",
+)
