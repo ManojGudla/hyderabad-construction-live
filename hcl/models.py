@@ -170,6 +170,47 @@ class WebSearch:
     widened: bool = False  # True when nothing recent was found and the time limit was dropped
 
 
+# ---------- Building at the clicked point ----------
+@dataclass
+class Footprint:
+    osm_id: str  # "way/123" or "relation/45"
+    name: str | None
+    tags: dict
+    ring: list[tuple[float, float]]  # outer ring as (lon, lat)
+    area_m2: float
+    perimeter_m: float
+    distance_m: int  # 0 when the click is inside it
+    last_edited: str | None = None
+
+
+@dataclass
+class Building:
+    building: Footprint | None  # the building outline at or next to the click
+    complex: Footprint | None  # the named campus, park or site around it, when mapped
+    search_name: str | None  # the name the plan search uses
+    search_from: str  # "building", "complex", "place" or "none"
+
+
+# ---------- Web search for a building's plans and documents ----------
+@dataclass
+class PlanHit:
+    title: str
+    url: str
+    domain: str
+    snippet: str
+    kind: str  # "PDF", "Government", "Property portal", "News", "Other"
+    topic: str  # which search found it
+
+
+@dataclass
+class PlanSearch:
+    name: str
+    hits: list[PlanHit]
+    images: list[tuple[str, str]]  # (image url, page or description)
+    queries: list[str]
+    keyless: bool
+
+
 # ---------- RERA ----------
 @dataclass
 class ReraProject:

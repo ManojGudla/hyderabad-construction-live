@@ -22,6 +22,22 @@ go straight to the exact point. Names and addresses are looked up in two free Op
 Photon); when OpenStreetMap doesn't hold a house or plot number, the search steps down to the street, the area or
 the PIN code and says which level it matched.
 
+## Click a building
+
+Click any building, for example a tower in an IT park, and the **Building & plans** tab shows:
+- the building outline from OpenStreetMap, drawn on the map, with its footprint area (m² and sq ft), floors,
+  height and address where they are mapped, and the named campus around it; download the footprint as **GeoJSON**
+  (QGIS, ArcGIS) or **KML** (Google Earth);
+- a live **web search** for its site plan, master plan, floor and building plans, brochures, approvals (RERA,
+  environmental clearance, HMDA) and construction, on any website, with pictures of plans where found (Tavily;
+  works without a key, a free `TAVILY_API_KEY` lifts the rate limit);
+- ready-made Google searches (plan PDFs, plan pictures, environmental clearance, TG-RERA, property portals);
+- one-click views of the same building in Google Earth 3D, Street View, Apple Maps, Bing aerial, Esri Wayback
+  (past satellite pictures, to see the construction year by year), Wikimapia and Mapillary.
+
+The map has **Streets, Satellite, Satellite + labels, Terrain and Dark** styles. Its credit line shows when the map
+opens and then folds into an (i) button.
+
 ## What a click shows
 
 | Section | Source | How fresh | Key needed |
@@ -140,7 +156,7 @@ app.py                     Streamlit page: map, details panel, AI brief
 hcl/config.py              Hyderabad bounds, search radii, settings
 hcl/spot.py                Fetches all sources for one point in parallel
 hcl/layers.py              City-wide map layers, loaded in the background
-hcl/sources/               One module per data source (place, osm, roadworks, satellite, news, rera, web)
+hcl/sources/               One module per data source (place, osm, building, plans, roadworks, satellite, news, rera, web)
 hcl/city.py                City pulse: live counts and the busiest stretches from the TomTom city feed
 hcl/portals.py             Official portals that hold approved site plans, and the maNOWj GeoIntel link
 hcl/report.py              The downloadable site report

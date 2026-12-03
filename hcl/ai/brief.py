@@ -157,6 +157,35 @@ def build_facts(lat: float, lon: float, results: dict[str, SourceResult]) -> dic
             ]
         sources.append(s)
 
+    bld = results.get("building")
+    if bld:
+        s = _source(bld)
+        if bld.data:
+            fp, cx = bld.data.building, bld.data.complex
+            if fp:
+                s["building"] = {
+                    "name": fp.name, "osm_id": fp.osm_id,
+                    "clicked_point_is_inside": fp.distance_m == 0 or None,
+                    "distance_m": fp.distance_m or None,
+                    "footprint_area_m2": round(fp.area_m2), "perimeter_m": round(fp.perimeter_m),
+                    "tags": {k: v for k, v in fp.tags.items() if k.startswith(("building", "height", "addr:", "start_date",
+                                                                                 "construction", "operator", "name"))},
+                }
+            if cx:
+                s["part_of_named_site"] = {"name": cx.name, "osm_id": cx.osm_id, "area_m2": round(cx.area_m2),
+                                           "kind": {k: v for k, v in cx.tags.items() if k in ("landuse", "amenity",
+                                                                                              "office", "building")}}
+        sources.append(s)
+
+    pln = results.get("plans")
+    if pln:
+        s = _source(pln)
+        if pln.data:
+            s["searched_for"] = f"site plans, building plans, approvals and construction of {pln.data.name}"
+            s["items"] = [{"title": h.title, "website": h.domain, "type": h.kind, "topic": h.topic}
+                          for h in pln.data.hits[:10]]
+        sources.append(s)
+
     return {"location": location, "sources": sources}
 
 

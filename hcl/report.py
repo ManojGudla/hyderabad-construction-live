@@ -6,7 +6,8 @@ from __future__ import annotations
 from hcl.ai.brief import Grounding, ist
 from hcl.http import now_iso
 from hcl.models import SourceResult
-from hcl.portals import SITE_PLAN_PORTALS, geointel_link
+from hcl.portals import SITE_PLAN_PORTALS, apple_maps, geointel_link, search_links, view_links
+from hcl.sources.building import facts as building_facts
 from hcl.present import distance, source_line
 
 
@@ -34,10 +35,26 @@ def site_report(lat: float, lon: float, results: dict[str, SourceResult], brief:
         f"- Report made: {ist(now_iso())}",
         f"- OpenStreetMap: https://www.openstreetmap.org/?mlat={lat}&mlon={lon}#map=17/{lat}/{lon}",
         f"- maNOWj GeoIntel: {geointel_link(lat, lon)}",
-        "",
-        "## AI site brief",
+        f"- Apple Maps: {apple_maps(lat, lon, name or 'Selected spot')}",
         "",
     ]
+    bld = results.get("building")
+    data = bld.data if bld is not None and bld.data is not None else None
+    out += ["## Building at this spot (OpenStreetMap)", ""]
+    msg = _status(bld)
+    if msg:
+        out.append(msg)
+    for label, fp in (("Building", data.building if data else None), ("Part of", data.complex if data else None)):
+        if fp is None:
+            continue
+        where = "clicked inside it" if fp.distance_m == 0 else f"{fp.distance_m} m from the click"
+        out.append(f"- {label}: {fp.name or 'unnamed'} ({fp.osm_id}, {where}), footprint {fp.area_m2:,.0f} m² "
+                   f"({fp.area_m2 * 10.7639:,.0f} sq ft), outline {fp.perimeter_m:,.0f} m. "
+                   f"https://www.openstreetmap.org/{fp.osm_id}")
+        if label == "Building":
+            for k, v in building_facts(fp):
+                out.append(f"  - {k}: {v}")
+    out += ["", "## AI site brief", ""]
     if brief and brief.get("text"):
         out += [brief["text"].strip(), ""]
         if check is not None:
@@ -89,6 +106,26 @@ def site_report(lat: float, lon: float, results: dict[str, SourceResult], brief:
             out.append(f"- {h.title}. {h.source}, {ist(h.published, with_time=False) or 'date not given'}. {h.url}")
     out.append("")
 
+    plans = results.get("plans")
+    out += ["## Plans and documents found on the web", ""]
+    msg = _status(plans)
+    if msg:
+        out.append(msg)
+    else:
+        out.append(f"Searched the web for “{plans.data.name}”.")
+        for h in plans.data.hits:
+            out.append(f"- [{h.topic}] {h.title}. {h.domain} ({h.kind.lower()}). {h.url}")
+        for u, _d in plans.data.images:
+            out.append(f"- Picture: {u}")
+    search_name = (data.search_name if data and data.search_name else None) or (plans.data.name if plans is not None
+                                                                                 and plans.data else None)
+    if search_name:
+        out += ["", "Google searches for this building:"]
+        out += [f"- {label}: {url}" for label, url, _n in search_links(search_name)]
+    out += ["", "See it in other maps:"]
+    out += [f"- {label}: {url}" for label, url, _n in view_links(lat, lon, search_name)]
+    out.append("")
+
     sat = results.get("satellite")
     out += ["## Satellite change (Copernicus Sentinel-2)", ""]
     msg = _status(sat)
@@ -126,7 +163,7 @@ def site_report(lat: float, lon: float, results: dict[str, SourceResult], brief:
             "Approved plans are not open data. Search these official portals with the place name or survey number:", ""]
     out += [f"- {label}: {url}" for label, url, _note in SITE_PLAN_PORTALS]
     out += ["", "## Sources", ""]
-    for key in ("roadworks", "osm", "web", "satellite", "rera", "news", "place"):
+    for key in ("building", "plans", "roadworks", "osm", "web", "satellite", "rera", "news", "place"):
         res = results.get(key)
         if res is not None:
             out.append(f"- {source_line(res)}")

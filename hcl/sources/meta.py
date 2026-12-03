@@ -80,3 +80,23 @@ NEWS_BACKUP = SourceMeta(
     freshness_note="GDELT did not answer, so these stories come from Google News, matched by the place name, so a "
                    "story may not be about this exact spot.",
 )
+
+BUILDING = SourceMeta(
+    key="OSM",
+    name="OpenStreetMap buildings via Overpass API",
+    url="https://www.openstreetmap.org/",
+    licence=_OSM_LICENCE,
+    licence_url=_OSM_COPYRIGHT,
+    freshness="near-real-time",
+    freshness_note="Building outlines and tags as mapped by volunteers; floors and height only where someone added them.",
+)
+
+PLANS = SourceMeta(
+    key="Web",
+    name="Tavily web search",
+    url="https://tavily.com/",
+    licence="Pages and pictures belong to their owners; open each link to check it",
+    freshness="live",
+    freshness_note="Searched the web the moment you clicked, for this building's plans, approvals and construction. "
+                   "Results are matched by name, so check each one is about this building.",
+)

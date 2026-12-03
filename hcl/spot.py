@@ -8,7 +8,7 @@ from typing import Callable
 from hcl import config
 from hcl.http import now_iso
 from hcl.models import SourceResult
-from hcl.sources import meta, news, osm, place, rera, roadworks, satellite, web
+from hcl.sources import building, meta, news, osm, place, plans, rera, roadworks, satellite, web
 
 STEPS = {
     "place": (place.reverse, meta.PLACE),
@@ -16,9 +16,22 @@ STEPS = {
     "roadworks": (roadworks.spot, meta.ROADWORKS),
     "satellite": (satellite.spot, meta.SATELLITE),
     "rera": (rera.spot, meta.RERA),
+    "building": (building.at_point, meta.BUILDING),
 }
 
-LATE_META = {"news": meta.NEWS, "web": meta.WEB}  # sources that start once the place name is known
+LATE_META = {"news": meta.NEWS, "web": meta.WEB, "plans": meta.PLANS}  # sources that start once the place name is known
+
+
+def plan_names(results: dict[str, SourceResult]) -> tuple[str | None, str | None]:
+    """What the plan search looks for: the campus or building name, else the locality."""
+    b = results.get("building")
+    data = b.data if b is not None and b.data is not None else None
+    bname = data.building.name if data and data.building else None
+    if data and data.search_name:
+        return data.search_name, bname
+    pl = results.get("place")
+    locality = pl.data.locality if pl is not None and pl.status == "ok" and pl.data else None
+    return locality, None
 
 
 def _call(fn, *args, fresh: bool):
@@ -41,7 +54,7 @@ def fetch_all(
         return out
 
     results: dict[str, SourceResult] = {}
-    with ThreadPoolExecutor(max_workers=7) as ex:
+    with ThreadPoolExecutor(max_workers=9) as ex:
         # Satellite passes come every few days, so "check again" does not re-run that slow request.
         futures = {
             ex.submit(_call, fn, lat, lon, fresh=fresh and name != "satellite"): name
@@ -69,4 +82,9 @@ def fetch_all(
                     wf = ex.submit(_call, web.search, locality, area, fresh=fresh)
                     futures[wf] = "web"
                     pending.update({nf, wf})
+                if "plans" not in futures.values() and "place" in results and "building" in results:
+                    name, bname = plan_names(results)
+                    pf = ex.submit(_call, plans.search, name, bname, fresh=fresh)
+                    futures[pf] = "plans"
+                    pending.add(pf)
     return results

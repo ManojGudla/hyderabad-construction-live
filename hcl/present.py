@@ -18,6 +18,8 @@ FRESHNESS = {
     "rera": "Your list, 1.5 km",
     "news": "Indexed within hours",
     "web": "Searched on click",
+    "building": "OSM outline",
+    "plans": "Web search on click",
 }
 
 
@@ -81,6 +83,16 @@ def tile_status(name: str, res: SourceResult | None) -> tuple[str, str]:
     if name == "web":
         n = len(d.hits) if d else 0
         return (f"{n} results" if n else "No results"), ("found" if n else "none")
+    if name == "building":
+        if d and d.building:
+            label = d.building.name or (f"In {d.complex.name}" if d.complex and d.complex.name else "Unnamed building")
+            return label[:28], "found"
+        if d and d.complex:
+            return (d.complex.name or "Mapped site")[:28], "found"
+        return "None mapped", "none"
+    if name == "plans":
+        n = len(d.hits) if d else 0
+        return (f"{n} links" if n else "No links"), ("found" if n else "none")
     return res.status, "none"
 
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import html
+import json
 import os
 import sys
 import time
@@ -40,6 +41,8 @@ _load_fresh_code()
 
 import altair as alt  # noqa: E402
 import folium  # noqa: E402
+from branca.element import MacroElement  # noqa: E402
+from jinja2 import Template  # noqa: E402
 import pandas as pd  # noqa: E402
 import streamlit as st  # noqa: E402
 from streamlit_folium import st_folium  # noqa: E402
@@ -53,6 +56,7 @@ from hcl.present import FRESHNESS, ago, distance, source_line, tile_status, with
 from hcl.sources import place as place_src  # noqa: E402
 from hcl.sources import rera as rera_src  # noqa: E402
 from hcl.sources import satellite as sat_src  # noqa: E402
+from hcl.sources import building as bld_src  # noqa: E402
 from hcl.spot import fetch_all  # noqa: E402
 
 # Palette
@@ -64,12 +68,14 @@ RED = "#C0392B"  # closures / errors
 TEAL = "#00897B"  # vegetation series
 
 SOURCES = [  # (key in results, tile title)
+    ("building", "Building"),
+    ("plans", "Plans and docs"),
     ("roadworks", "Road works"),
     ("osm", "Mapped sites"),
     ("satellite", "Satellite"),
     ("rera", "RERA list"),
     ("news", "News"),
-    ("web", "Web search"),
+    ("web", "Approvals news"),
 ]
 SOURCE_LABELS = {
     "place": "Address (OpenStreetMap)",
@@ -78,7 +84,9 @@ SOURCE_LABELS = {
     "satellite": "Satellite (Sentinel-2)",
     "rera": "RERA list",
     "news": "News (GDELT)",
-    "web": "Live web search (Google News)",
+    "web": "Approvals news (Google News)",
+    "building": "Building outline (OpenStreetMap)",
+    "plans": "Plans and documents (web search)",
 }
 
 st.set_page_config(
@@ -228,7 +236,7 @@ h1, h2, h3 {{ letter-spacing: .005em; }}
 .hcl-addr {{ color: {SLATE}; font-size: .92rem; margin: 0; line-height: 1.35; }}
 .hcl-coords {{ font-family: 'IBM Plex Mono', monospace; font-size: .84rem; color: {INK}; }}
 .hcl-loc .hcl-addr + .hcl-addr {{ margin-top: .3rem; }}
-.hcl-strip {{ display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: .9rem 0 1rem; }}
+.hcl-strip {{ display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin: .9rem 0 1rem; }}
 .hcl-tile {{ background: #fff; border: 1px solid {LINE}; border-top: 4px solid var(--tone); padding: .45rem .5rem .5rem; }}
 .hcl-tile b {{ display: block; font-family: 'Barlow Condensed', Barlow, sans-serif; font-weight: 600; font-size: 1.02rem; color: {INK}; }}
 .hcl-tile span {{ display: block; font-size: .84rem; color: {INK}; line-height: 1.25; margin-top: .1rem; }}
@@ -307,6 +315,19 @@ h1, h2, h3 {{ letter-spacing: .005em; }}
 .st-key-search_hits button p {{ font-size: .9rem; line-height: 1.35; text-align: left !important; }}
 .hcl-found {{ background: #E7F1EA; border-left: 3px solid {GREEN}; padding: .3rem .55rem; margin: .1rem 0 .4rem !important;
   color: {INK} !important; }}
+.hcl-facts {{ display: grid; grid-template-columns: max-content 1fr; gap: .28rem 1rem; font-size: .9rem; margin: .5rem 0 .7rem; }}
+.hcl-facts dt {{ color: {SLATE}; }}
+.hcl-facts dd {{ margin: 0; color: {INK}; overflow-wrap: anywhere; }}
+.hcl-topic {{ font-family: 'Barlow Condensed', Barlow, sans-serif; font-weight: 600; font-size: 1rem; color: {SLATE};
+  margin: .9rem 0 .35rem; text-transform: none; }}
+.hcl-links {{ display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin: .3rem 0 .6rem; }}
+.hcl-link {{ border: 1px solid {LINE}; border-left: 4px solid {GREEN}; background: #fff; padding: .42rem .65rem; }}
+.hcl-link a {{ font-weight: 600; font-size: .92rem; }}
+.hcl-link span {{ display: block; font-size: .78rem; color: {SLATE}; line-height: 1.3; margin-top: .1rem; }}
+.hcl-pics {{ display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: .3rem 0 .4rem; }}
+.hcl-pics a {{ display: block; aspect-ratio: 4 / 3; background: #F2F4F2; border: 1px solid {LINE}; overflow: hidden; }}
+.hcl-pics img {{ width: 100%; height: 100%; object-fit: cover; display: block; }}
+@media (max-width: 560px) {{ .hcl-links {{ grid-template-columns: 1fr; }} }}
 .hcl-steps {{ margin: .1rem 0 .4rem; padding-left: 1.25rem; }}
 .hcl-steps li {{ margin-bottom: .25rem; }}
 .hcl-card {{ background: #fff; border: 1px solid {LINE}; border-left: 5px solid {GREEN}; padding: .65rem .9rem; margin: 1rem 0 .3rem; }}
@@ -462,17 +483,70 @@ def _rw_style(feature: dict) -> dict:
     return {"color": colour, "weight": 5, "opacity": 0.95, "dashArray": "2 7" if p.get("when") == "future" else None}
 
 
-def build_map(snap: dict) -> folium.Map:
+OSM_ATTR = '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a> contributors'
+ESRI = "https://server.arcgisonline.com/ArcGIS/rest/services/{}/MapServer/tile/{{z}}/{{y}}/{{x}}"
+ESRI_IMAGERY_ATTR = "Imagery &copy; Esri, Maxar, Earthstar Geographics and the GIS User Community"
+# Each basemap: a list of (tile url, attribution, max native zoom, css class)
+BASEMAPS = {
+    "Streets": [("https://tile.openstreetmap.org/{z}/{x}/{y}.png", OSM_ATTR, 19, "hcl-muted")],
+    "Satellite": [(ESRI.format("World_Imagery"), ESRI_IMAGERY_ATTR, 19, "")],
+    "Satellite + labels": [(ESRI.format("World_Imagery"), ESRI_IMAGERY_ATTR, 19, ""),
+                           (ESRI.format("Reference/World_Boundaries_and_Places"), "Labels &copy; Esri", 19, "")],
+    "Terrain": [("https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png",
+                 f'Map data {OSM_ATTR}, SRTM. Style &copy; <a href="https://opentopomap.org" target="_blank">'
+                 "OpenTopoMap</a> (CC-BY-SA)", 17, "")],
+    "Dark": [(ESRI.format("Canvas/World_Dark_Gray_Base"), "Tiles &copy; Esri, HERE, Garmin, " + OSM_ATTR, 16, ""),
+             (ESRI.format("Canvas/World_Dark_Gray_Reference"), "Labels &copy; Esri", 16, "")],
+}
+
+# The map credit shows when the map opens (OpenStreetMap's licence asks for that), then folds into an (i) button.
+FOLD_CREDIT_CSS = """<style>
+.hcl-muted{filter:grayscale(.92) contrast(.88) brightness(1.07);}
+.leaflet-control-attribution.hcl-attr{cursor:pointer;}
+.leaflet-control-attribution.hcl-attr.folded{font-size:0!important;width:22px;height:22px;padding:0!important;
+  border-radius:50%;background:rgba(255,255,255,.94)!important;display:flex;align-items:center;justify-content:center;
+  margin:0 6px 6px 0!important;box-shadow:0 0 0 1px rgba(0,0,0,.18);}
+.leaflet-control-attribution.hcl-attr.folded>*{display:none!important;}
+.leaflet-control-attribution.hcl-attr.folded::after{content:"i";font:italic 700 13px/1 Georgia,serif;color:#1F2428;}
+</style>"""
+
+
+class FoldCredit(MacroElement):
+    """Script that runs with the map: drops the Leaflet prefix, adds the TomTom credit, and folds the credit into
+    an (i) button five seconds after the map opens. Clicking the (i) opens it again."""
+
+    _template = Template("""
+        {% macro script(this, kwargs) %}
+        (function() {
+          var map = {{ this._parent.get_name() }};
+          if (!map || !map.attributionControl) { return; }
+          map.attributionControl.setPrefix(false);
+          map.attributionControl.addAttribution('Road works &copy; TomTom');
+          var el = map.attributionControl.getContainer();
+          el.classList.add('hcl-attr');
+          el.title = 'Map credits';
+          setTimeout(function() { el.classList.add('folded'); }, 5000);
+          el.addEventListener('click', function(e) {
+            if (!el.classList.contains('folded') && e.target.closest('a')) { return; }
+            e.preventDefault(); e.stopPropagation();
+            el.classList.toggle('folded');
+          });
+        })();
+        {% endmacro %}
+    """)
+
+
+def build_map(snap: dict, basemap: str = "Streets") -> folium.Map:
     m = folium.Map(
         location=config.CENTER, zoom_start=11, tiles=None, min_zoom=10, max_zoom=19,
         max_bounds=True, min_lat=config.SOUTH, max_lat=config.NORTH, min_lon=config.WEST, max_lon=config.EAST,
         control_scale=True, prefer_canvas=True,
     )
-    # OpenStreetMap tiles, greyed down so construction and road works stand out (switchable to full colour).
-    m.get_root().header.add_child(
-        folium.Element("<style>.hcl-muted{filter:grayscale(.92) contrast(.88) brightness(1.07);}</style>"))
-    folium.TileLayer("OpenStreetMap", name="Street map, muted", class_name="hcl-muted").add_to(m)
-    folium.TileLayer("OpenStreetMap", name="Street map, full colour").add_to(m)
+    m.get_root().header.add_child(folium.Element(FOLD_CREDIT_CSS))
+    for url, attr, native, css in BASEMAPS.get(basemap, BASEMAPS["Streets"]):
+        folium.TileLayer(url, attr=attr, name=basemap, max_zoom=19, max_native_zoom=native, control=False,
+                         **({"class_name": css} if css else {})).add_to(m)
+    FoldCredit().add_to(m)
     cons, rw = snap.get("construction"), snap.get("roadworks")
     if cons is not None and cons.status == "ok":
         folium.GeoJson(
@@ -508,6 +582,16 @@ def selection_layer() -> folium.FeatureGroup:
             ),
         ).add_to(fg)
         results = st.session_state.spots.get(pkey(p))
+        bld = (results or {}).get("building")
+        if bld is not None and bld.data is not None:
+            cx, fp = bld.data.complex, bld.data.building
+            if cx is not None:
+                folium.Polygon([(la, lo) for lo, la in cx.ring], color=GREEN, weight=2, dash_array="7 5", fill=False,
+                               tooltip=f"{cx.name}: {cx.area_m2:,.0f} m²").add_to(fg)
+            if fp is not None:
+                folium.Polygon([(la, lo) for lo, la in fp.ring], color="#0F3D2C", weight=3, fill=True,
+                               fill_color="#2E9D5B", fill_opacity=0.28,
+                               tooltip=f"{fp.name or 'Building'}: {fp.area_m2:,.0f} m² footprint").add_to(fg)
         osm = (results or {}).get("osm")
         if osm is not None and osm.data:
             for s in osm.data.sites[:12]:
@@ -517,8 +601,10 @@ def selection_layer() -> folium.FeatureGroup:
 
 
 def render_map(snap: dict) -> None:
+    choice = st.segmented_control("Map style", options=list(BASEMAPS), default="Streets", key="basemap",
+                                  label_visibility="collapsed") or "Streets"
     out = st_folium(
-        build_map(snap), key="hcl_map", height=580, use_container_width=True,
+        build_map(snap, choice), key=f"hcl_map_{choice}", height=580, use_container_width=True,
         returned_objects=["last_clicked"], feature_group_to_add=selection_layer(),
         center=st.session_state.center, zoom=st.session_state.zoom,
     )
@@ -669,6 +755,7 @@ def render_location(p, results) -> None:
         f'<p class="hcl-addr"><span class="hcl-coords">{p[0]:.5f}° N, {p[1]:.5f}° E</span>'
         f'{", checked " + esc(ago(checked)) if checked else ""}. Open in '
         f'<a href="{osm_link}" target="_blank">OpenStreetMap</a>, <a href="{gm_link}" target="_blank">Google Maps</a>, '
+        f'<a href="{portals.apple_maps(p[0], p[1], title)}" target="_blank">Apple Maps</a>, '
         f'<a href="{cop_link}" target="_blank">Copernicus Browser</a> or '
         f'<a href="{gi_link}" target="_blank">maNOWj GeoIntel</a>.</p></div>',
         unsafe_allow_html=True,
@@ -990,14 +1077,116 @@ def tab_news(res) -> None:
 
 
 TOPIC_TONE = {"Approvals and plans": GREEN, "Construction": RUST, "Public works": AMBER, "Nearby": "#AAB3AE"}
+KIND_TONE = {"PDF": RUST, "Government": GREEN, "Property portal": AMBER, "News": SLATE, "Other website": "#AAB3AE"}
+PLAN_TOPICS = ["Site and master plans", "Floor and building plans", "Approvals", "Construction and developer"]
+
+
+def _centre(ring: list[tuple[float, float]]) -> tuple[float, float]:
+    pts = ring[:-1] if len(ring) > 1 and ring[0] == ring[-1] else ring
+    return sum(la for _lo, la in pts) / len(pts), sum(lo for lo, _la in pts) / len(pts)
+
+
+def _links(items: list[tuple[str, str, str]]) -> str:
+    return ('<div class="hcl-links">' + "".join(
+        f'<div class="hcl-link"><a href="{esc(url)}" target="_blank">{esc(label)}</a><span>{esc(note)}</span></div>'
+        for label, url, note in items) + "</div>")
+
+
+def _footprint_block(fp, cx, kind: str) -> None:
+    title = fp.name or ("Unnamed building" if kind == "building" else "Unnamed site")
+    if kind == "building":
+        where = "You clicked inside it." if fp.distance_m == 0 else \
+            f"The nearest mapped building, {fp.distance_m} m from your click."
+    else:
+        where = "No single building is mapped at your click, but it is inside this site."
+    part = f" Part of <b>{esc(cx.name)}</b>." if kind == "building" and cx is not None and cx.name else ""
+    st.markdown(f'<p class="hcl-h" style="margin-bottom:.1rem">{esc(title)}</p>'
+                f'<p class="hcl-addr">{esc(where)}{part}</p>', unsafe_allow_html=True)
+    rows = [("Footprint area", f"{fp.area_m2:,.0f} m² ({fp.area_m2 * 10.7639:,.0f} sq ft)"),
+            ("Outline length", f"{fp.perimeter_m:,.0f} m")] + bld_src.facts(fp)
+    rows.append(("OpenStreetMap", f'<a href="https://www.openstreetmap.org/{fp.osm_id}" target="_blank">{fp.osm_id}</a>, '
+                                  f'<a href="https://www.openstreetmap.org/{fp.osm_id}/history" target="_blank">history</a>'
+                                  + (f", last edited {esc(ai.ist(fp.last_edited, with_time=False))}" if fp.last_edited else "")))
+    st.markdown('<dl class="hcl-facts">' + "".join(
+        f"<dt>{esc(k)}</dt><dd>{v if k == 'OpenStreetMap' else esc(v)}</dd>" for k, v in rows) + "</dl>",
+        unsafe_allow_html=True)
+    if kind == "building" and not any(k in fp.tags for k in ("building:levels", "height")):
+        st.caption("Floors and height aren't mapped for this building in OpenStreetMap yet, so they aren't shown.")
+    slug = "".join(ch if ch.isalnum() else "-" for ch in (fp.name or fp.osm_id).lower()).strip("-")[:40]
+    c1, c2 = st.columns(2)
+    c1.download_button("Footprint as GeoJSON", data=json.dumps(bld_src.geojson(fp), ensure_ascii=False, indent=1),
+                       file_name=f"{slug}-footprint.geojson", mime="application/geo+json", icon=":material/download:",
+                       width="stretch", key=f"gj_{fp.osm_id}", help="Opens in QGIS, ArcGIS, geojson.io and most GIS tools.")
+    c2.download_button("Footprint as KML", data=bld_src.kml(fp), file_name=f"{slug}-footprint.kml",
+                       mime="application/vnd.google-earth.kml+xml", icon=":material/download:", width="stretch",
+                       key=f"kml_{fp.osm_id}", help="Opens in Google Earth.")
+
+
+def tab_building(p, results) -> None:
+    b = results.get("building")
+    pl = results.get("plans")
+    data = b.data if b is not None and b.data is not None else None
+    if b is None:
+        st.markdown('<div class="hcl-note">Not checked yet. Click <b>Check again</b> above.</div>',
+                    unsafe_allow_html=True)
+    elif b.status == "ok" and data is not None:
+        if data.building is not None:
+            _footprint_block(data.building, data.complex, "building")
+        else:
+            _footprint_block(data.complex, None, "complex")
+    else:
+        status_note(b)
+    foot(b)
+
+    target = (data.building or data.complex) if data is not None else None
+    lat, lon = _centre(target.ring) if target is not None else p
+    name = data.search_name if data is not None and data.search_name else None
+    if name is None and pl is not None and pl.data is not None:
+        name = pl.data.name
+
+    st.markdown('<p class="hcl-sub2">Plans and documents found on the web</p>', unsafe_allow_html=True)
+    if status_note(pl):
+        d = pl.data
+        st.caption(f"Searched the web for “{d.name}” the moment you clicked: site and master plans, floor and building "
+                   "plans, approvals and construction, on any website.")
+        for topic in PLAN_TOPICS:
+            hits = [h for h in d.hits if h.topic == topic]
+            if not hits:
+                continue
+            st.markdown(f'<p class="hcl-topic">{esc(topic)}</p>', unsafe_allow_html=True)
+            for h in hits:
+                st.markdown(
+                    f'<div class="hcl-item" style="--tone:{KIND_TONE.get(h.kind, LINE)}">'
+                    f'<h4><a href="{esc(h.url)}" target="_blank">{esc(h.title)}</a></h4>'
+                    f'<p class="muted">{esc(h.domain)}, {esc(h.kind.lower())}</p>'
+                    + (f"<p>{esc(h.snippet)}</p>" if h.snippet else "") + "</div>",
+                    unsafe_allow_html=True,
+                )
+        if d.images:
+            st.markdown('<p class="hcl-topic">Pictures found (plans, brochures, photos)</p>', unsafe_allow_html=True)
+            st.markdown('<div class="hcl-pics">' + "".join(
+                f'<a href="{esc(u)}" target="_blank" title="{esc(desc or u)}"><img src="{esc(u)}" alt="" '
+                'loading="lazy" referrerpolicy="no-referrer"></a>' for u, desc in d.images) + "</div>",
+                unsafe_allow_html=True)
+            st.caption("Each picture opens in full. They belong to the websites they came from.")
+        if d.keyless:
+            st.caption("Searching without a key, which has a rate limit. A free TAVILY_API_KEY (no card) lifts it.")
+    foot(pl)
+
+    if name:
+        st.markdown('<p class="hcl-sub2">Search the web yourself</p>', unsafe_allow_html=True)
+        st.caption(f"Google searches for “{name}” that open in a new tab.")
+        st.markdown(_links(portals.search_links(name)), unsafe_allow_html=True)
+    st.markdown('<p class="hcl-sub2">See this building</p>', unsafe_allow_html=True)
+    st.markdown(_links(portals.view_links(lat, lon, name)), unsafe_allow_html=True)
 
 
 def tab_siteplans(p, results) -> None:
     web = results.get("web")
     place = results.get("place")
     locality = place.data.locality if place is not None and place.status == "ok" else None
-    st.markdown('<p class="hcl-sub2" style="margin-top:.3rem">Live web search: approvals, site plans and works '
-                "named at this place</p>", unsafe_allow_html=True)
+    st.markdown('<p class="hcl-sub2" style="margin-top:.3rem">News about approvals, site plans and works named at '
+                "this place</p>", unsafe_allow_html=True)
     if status_note(web):
         d = web.data
         if d.widened:
@@ -1043,13 +1232,13 @@ def render_tabs(p, results) -> None:
             return ""
         n = {"roadworks": lambda d: len(d.incidents), "osm": lambda d: len(d.sites),
              "rera": lambda d: len(d.projects), "news": lambda d: len(d.articles),
-             "web": lambda d: len(d.hits)}.get(name)
+             "web": lambda d: len(d.hits), "plans": lambda d: len(d.hits)}.get(name)
         return f" ({n(r.data)})" if n else ""
 
-    tabs = st.tabs([f"Site plans{count('web')}", f"Road works{count('roadworks')}", f"Sites{count('osm')}",
-                    "Satellite", f"RERA{count('rera')}", f"News{count('news')}"])
+    tabs = st.tabs([f"Building & plans{count('plans')}", f"Road works{count('roadworks')}", f"Sites{count('osm')}",
+                    "Satellite", f"Approvals{count('web')}", f"RERA{count('rera')}", f"News{count('news')}"])
     with tabs[0]:
-        tab_siteplans(p, results)
+        tab_building(p, results)
     with tabs[1]:
         tab_roadworks(results.get("roadworks"))
     with tabs[2]:
@@ -1057,8 +1246,10 @@ def render_tabs(p, results) -> None:
     with tabs[3]:
         tab_satellite(p, results.get("satellite"))
     with tabs[4]:
-        tab_rera(p, results.get("rera"))
+        tab_siteplans(p, results)
     with tabs[5]:
+        tab_rera(p, results.get("rera"))
+    with tabs[6]:
         tab_news(results.get("news"))
 
 
@@ -1097,6 +1288,8 @@ def render_sidebar() -> None:
         ("OpenStreetMap", "ready" + ("" if config.setting("CONTACT_EMAIL") else " (add CONTACT_EMAIL, their policy asks for it)")),
         ("RERA list", rera_line),
         ("Web search", "ready (Google News, no key needed)"),
+        ("Building plans search", "ready with a free key (Tavily)" if config.setting("TAVILY_API_KEY")
+         else "ready without a key (Tavily, rate-limited; add TAVILY_API_KEY for more)"),
     ]
     with st.sidebar:
         st.markdown("### System status")
