@@ -70,7 +70,7 @@ def _get_token() -> str:
             "client_id": config.setting("CDSE_CLIENT_ID"),
             "client_secret": config.setting("CDSE_CLIENT_SECRET"),
         },
-        timeout=10,
+        timeout=8,
     )
     if r.status_code in (400, 401):
         raise SourceError("Copernicus rejected the client ID / secret. Check CDSE_CLIENT_ID and CDSE_CLIENT_SECRET.")
@@ -117,7 +117,7 @@ def _search(tok: str, bbox, start: datetime, end: datetime, max_cloud: int) -> l
                    "exclude": ["assets", "links", "geometry"]},
     }
     for url in CATALOG_URLS:
-        r = request("POST", url, json=body, headers={"Authorization": f"Bearer {tok}"}, timeout=12)
+        r = request("POST", url, json=body, headers={"Authorization": f"Bearer {tok}"}, timeout=10)
         if r.status_code == 404:
             continue
         if r.status_code != 200:
@@ -140,7 +140,7 @@ def _picture(tok: str, bbox, day: str) -> bytes | None:
         "evalscript": TRUE_COLOUR,
     }
     r = request("POST", PROCESS_URL, json=body,
-                headers={"Authorization": f"Bearer {tok}", "Accept": "image/jpeg"}, timeout=20)
+                headers={"Authorization": f"Bearer {tok}", "Accept": "image/jpeg"}, timeout=15)
     if r.status_code != 200 or len(r.content) < 200:
         return None
     return r.content
@@ -204,7 +204,7 @@ def _series(tok: str, lat: float, lon: float, start: datetime, end: datetime) ->
         },
         "calculations": {"default": {"statistics": {"default": {"percentiles": {"k": [50]}}}}},
     }
-    r = request("POST", STATS_URL, json=body, headers={"Authorization": f"Bearer {tok}"}, timeout=25)
+    r = request("POST", STATS_URL, json=body, headers={"Authorization": f"Bearer {tok}"}, timeout=15)
     if r.status_code != 200:
         raise SourceError(f"Copernicus statistics returned {r.status_code}.")
     return parse_stats(json_or_none(r))

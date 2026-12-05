@@ -14,7 +14,6 @@ import html
 import json
 import os
 import sys
-import time
 from datetime import datetime
 from pathlib import Path
 
@@ -47,10 +46,9 @@ import pandas as pd  # noqa: E402
 import streamlit as st  # noqa: E402
 from streamlit_folium import st_folium  # noqa: E402
 
-from hcl import city, config, layers, locate, portals, report, siteplan  # noqa: E402
+from hcl import city, config, layers, live, locate, portals, report, siteplan  # noqa: E402
 from hcl.ai import brief as ai  # noqa: E402
 from hcl.ai.llm import PROVIDER_NAMES, LLMError, get_llm  # noqa: E402
-from hcl.http import now_iso  # noqa: E402
 from hcl.models import SourceResult  # noqa: E402
 from hcl.present import FRESHNESS, ago, distance, source_line, tile_status, with_crosshair  # noqa: E402
 from hcl.sources import place as place_src  # noqa: E402
@@ -58,7 +56,6 @@ from hcl.sources import rera as rera_src  # noqa: E402
 from hcl.sources import satellite as sat_src  # noqa: E402
 from hcl.sources import building as bld_src  # noqa: E402
 from hcl.sources.osm import BUILDING_NEAR_M  # noqa: E402
-from hcl.spot import fetch_all  # noqa: E402
 
 # Palette
 INK, SLATE, LINE = "#1F2428", "#5B646B", "#D3D8D5"
@@ -78,6 +75,8 @@ SOURCES = [  # (key in results, tile title)
     ("news", "News"),
     ("web", "Approvals news"),
 ]
+ALL_SOURCES = ["place", "building", "osm", "roadworks", "rera", "web", "news", "plans", "satellite"]
+BRIEF_WAIT_S = 12  # the AI brief starts when every source is in, or after this long once the address and map are in
 SOURCE_LABELS = {
     "place": "Address (OpenStreetMap)",
     "osm": "Mapped construction (OpenStreetMap)",
@@ -118,6 +117,9 @@ def init_state() -> None:
     ss.setdefault("last_click", None)
     ss.setdefault("spots", {})  # point key -> results
     ss.setdefault("briefs", {})
+    ss.setdefault("brief_gen", {})  # point key -> how many times "Write it again" was pressed
+    ss.setdefault("drawn", {})  # point key -> the map and site plan sheet already show the building
+    ss.setdefault("took", {})  # point key -> seconds all the live checks took
     ss.setdefault("chats", {})
     ss.setdefault("compare", {})
     ss.setdefault("layer_snapshot", {})
@@ -239,6 +241,12 @@ h1, h2, h3 {{ letter-spacing: .005em; }}
 .hcl-addr {{ color: {SLATE}; font-size: .92rem; margin: 0; line-height: 1.35; }}
 .hcl-coords {{ font-family: 'IBM Plex Mono', monospace; font-size: .84rem; color: {INK}; }}
 .hcl-loc .hcl-addr + .hcl-addr {{ margin-top: .3rem; }}
+.hcl-live {{ display: flex; align-items: center; gap: .45rem; }}
+.hcl-loc .hcl-live {{ color: {GREEN}; font-weight: 500; }}
+.hcl-dot {{ width: .5rem; height: .5rem; border-radius: 50%; background: {GREEN}; flex: none;
+  animation: hcl-blink 1.2s ease-in-out infinite; }}
+@keyframes hcl-blink {{ 0%, 100% {{ opacity: .25; }} 50% {{ opacity: 1; }} }}
+@media (prefers-reduced-motion: reduce) {{ .hcl-dot {{ animation: none; }} }}
 .hcl-strip {{ display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin: .9rem 0 1rem; }}
 .hcl-tile {{ background: #fff; border: 1px solid {LINE}; border-top: 4px solid var(--tone); padding: .45rem .5rem .5rem; }}
 .hcl-tile b {{ display: block; font-family: 'Barlow Condensed', Barlow, sans-serif; font-weight: 600; font-size: 1.02rem; color: {INK}; }}
@@ -593,8 +601,10 @@ def selection_layer() -> folium.FeatureGroup:
                 icon_size=(22, 22), icon_anchor=(11, 11),
             ),
         ).add_to(fg)
-        results = st.session_state.spots.get(pkey(p))
-        bld = (results or {}).get("building")
+        results, _checks = spot_results(p)
+        bld = results.get("building")
+        if bld is not None:
+            st.session_state.drawn[pkey(p)] = True
         if bld is not None and bld.data is not None:
             cx, fp = bld.data.complex, bld.data.building
             if cx is not None:
@@ -604,7 +614,7 @@ def selection_layer() -> folium.FeatureGroup:
                 folium.Polygon([(la, lo) for lo, la in fp.ring], color="#0F3D2C", weight=3, fill=True,
                                fill_color="#2E9D5B", fill_opacity=0.28,
                                tooltip=f"{fp.name or 'Building'}: {fp.area_m2:,.0f} m² footprint").add_to(fg)
-        osm = (results or {}).get("osm")
+        osm = results.get("osm")
         if osm is not None and osm.data:
             for s in osm.data.sites[:12]:
                 folium.CircleMarker((s.lat, s.lon), radius=6, color="#fff", weight=2, fill=True, fill_color=RUST,
@@ -721,28 +731,31 @@ def render_intro(snap: dict) -> None:
     )
 
 
-def get_results(p: tuple[float, float], fresh: bool = False) -> dict[str, SourceResult]:
+def spot_results(p: tuple[float, float]) -> tuple[dict[str, SourceResult], live.Checks | None]:
+    """What has arrived for the spot so far, and the checks still running (None once every source is in).
+    The checks run in the background, so this never waits."""
     k = pkey(p)
-    if not fresh and k in st.session_state.spots:
-        return st.session_state.spots[k]
-    started = time.time()
-    with st.status("Checking live sources for this spot…", expanded=True) as status:
-        def done(name: str, res: SourceResult) -> None:
-            line, _tone = tile_status(name, res) if name != "place" else (
-                "found" if res.status == "ok" else res.status, "")
-            took = f" ({res.seconds:.1f} s)" if res.seconds else ""
-            status.write(f"{SOURCE_LABELS[name]}: {line}{took}")
-
-        results = fetch_all(p[0], p[1], on_done=done, fresh=fresh)
-        status.update(label=f"Checked {len(results)} sources in {time.time() - started:.1f} s",
-                      state="complete", expanded=False)
-    st.session_state.spots[k] = results
-    st.session_state.briefs.pop(k, None)
-    # Run the page again so the map also shows what was found around the spot.
-    st.rerun()
+    have = st.session_state.spots.get(k)
+    if have is not None:
+        return have, None
+    checks = live.start_checks(p[0], p[1])
+    results = checks.results()
+    if checks.done:
+        st.session_state.spots[k] = results
+        st.session_state.took[k] = checks.seconds()
+        return results, None
+    return results, checks
 
 
-def render_location(p, results) -> None:
+def check_again(p: tuple[float, float]) -> None:
+    """Asks every live source again (the satellite check is kept: passes come every few days)."""
+    k = pkey(p)
+    for store in ("spots", "briefs", "drawn", "took"):
+        st.session_state[store].pop(k, None)
+    live.start_checks(p[0], p[1], fresh=True)
+
+
+def render_location(p, results, checks: live.Checks | None) -> None:
     place = results.get("place")
     title = "This spot"
     addr = ""
@@ -751,7 +764,17 @@ def render_location(p, results) -> None:
         addr = place.data.display_name
     elif place is not None and place.message:
         addr = place.message
+    elif place is None:
+        addr = "Finding the address…"
     checked = min((r.fetched_at for r in results.values() if r.fetched_at), default=None)
+    if checks is not None:
+        n_in = sum(1 for n in ALL_SOURCES if n in results)
+        progress = (f'<p class="hcl-addr hcl-live"><span class="hcl-dot"></span>Checking {len(ALL_SOURCES)} live sources: '
+                    f"{n_in} in so far, {checks.seconds():.0f} s. Each part below fills in as its source answers.</p>")
+    else:
+        took = st.session_state.took.get(pkey(p))
+        progress = (f'<p class="hcl-addr">All {len(ALL_SOURCES)} live sources checked in {took:.1f} s.</p>'
+                    if took else "")
     osm_link = f"https://www.openstreetmap.org/?mlat={p[0]}&mlon={p[1]}#map=17/{p[0]}/{p[1]}"
     gm_link = f"https://www.google.com/maps/search/?api=1&query={p[0]},{p[1]}"
     cop_link = f"https://browser.dataspace.copernicus.eu/?zoom=15&lat={p[0]}&lng={p[1]}"
@@ -769,12 +792,13 @@ def render_location(p, results) -> None:
         f'<a href="{osm_link}" target="_blank">OpenStreetMap</a>, <a href="{gm_link}" target="_blank">Google Maps</a>, '
         f'<a href="{portals.apple_maps(p[0], p[1], title)}" target="_blank">Apple Maps</a>, '
         f'<a href="{cop_link}" target="_blank">Copernicus Browser</a> or '
-        f'<a href="{gi_link}" target="_blank">maNOWj GeoIntel</a>.</p></div>',
+        f'<a href="{gi_link}" target="_blank">maNOWj GeoIntel</a>.</p>{progress}</div>',
         unsafe_allow_html=True,
     )
-    if right.button("Check again", icon=":material/sync:", width="stretch",
-                    help="Ask the live sources again (the satellite check is kept)."):
-        get_results(p, fresh=True)  # reruns the page when done
+    if right.button("Check again", icon=":material/sync:", width="stretch", disabled=checks is not None,
+                    help="Ask the live sources again (the satellite check is kept).", key=f"again_{pkey(p)}"):
+        check_again(p)
+        st.rerun()
 
 
 def render_strip(results) -> None:
@@ -789,10 +813,10 @@ def render_strip(results) -> None:
     st.markdown('<div class="hcl-strip">' + "".join(tiles) + "</div>", unsafe_allow_html=True)
 
 
-def render_board(p, results) -> None:
+def render_board(p, results, checks: live.Checks | None) -> bool:
+    """The AI brief card. Returns True while the brief is waiting or being written, so the panel keeps refreshing."""
     k = pkey(p)
     llm = get_llm()
-    facts = ai.build_facts(p[0], p[1], results)
     with st.container(key="site_board"):
         model_label = llm.label.replace(" · ", ", ") if llm else "AI is off"
         st.markdown(f'<div class="hcl-board-head"><strong>AI site brief</strong><span>{esc(model_label)}</span></div>',
@@ -803,17 +827,32 @@ def render_board(p, results) -> None:
                     "The AI brief needs a GenAI key. Add a free **GEMINI_API_KEY** to the app secrets "
                     "(or an OpenAI or Anthropic key). All the live data below still works without it."
                 )
-                report_button(p, results, None, None)
-                return
+                if checks is None:
+                    report_button(p, results, None, None)
+                return False
             entry = st.session_state.briefs.get(k)
             if entry is None or entry.get("again"):
-                again = bool(entry and entry.get("again"))
-                with st.spinner("Writing the brief from the data above…"):
-                    try:
-                        text = ai.write_brief(llm, facts, fresh=again)
-                        entry = {"text": text, "model": llm.label, "at": now_iso()}
-                    except LLMError as e:
-                        entry = {"error": str(e)}
+                n_in = sum(1 for n in ALL_SOURCES if n in results)
+                key_in = all(n in results for n in ("place", "osm"))
+                if checks is not None and not (key_in and checks.seconds() >= BRIEF_WAIT_S):
+                    st.progress(n_in / len(ALL_SOURCES),
+                                text=f"The brief starts when the live sources are in: {n_in} of {len(ALL_SOURCES)} so "
+                                     "far. Read the parts that have arrived while you wait.")
+                    return True
+                missing = [n for n in ALL_SOURCES if n not in results]
+                facts = ai.build_facts(p[0], p[1], results)
+                if missing:
+                    facts["not_in_yet"] = [SOURCE_LABELS[n] for n in missing]
+                gen = st.session_state.brief_gen.get(k, 0)
+                job = live.start_brief(f"{k}|{gen}|{llm.label}|{ai.facts_json(facts)}", llm, facts, missing,
+                                       fresh=bool(entry and entry.get("again")))
+                if not job.done:
+                    text = job.text
+                    st.markdown(text + " ▍" if text else '<p class="hcl-addr">Writing the brief from the live data…</p>',
+                                unsafe_allow_html=not text)
+                    return True
+                entry = ({"error": job.error} if job.error else
+                         {"text": job.text, "model": job.model, "at": job.at, "missing": job.missing, "facts": facts})
                 st.session_state.briefs[k] = entry
             g = None
             if "error" in entry:
@@ -822,7 +861,7 @@ def render_board(p, results) -> None:
                            "minute.")
             else:
                 st.markdown(entry["text"])
-                g = ai.grounding_check(entry["text"], facts)
+                g = ai.grounding_check(entry["text"], entry.get("facts") or ai.build_facts(p[0], p[1], results))
                 parts = []
                 if g.numbers_checked:
                     if g.unmatched:
@@ -835,16 +874,24 @@ def render_board(p, results) -> None:
                 parts.append("Every data point carries a source tag." if g.untagged_points == 0 else
                              f'<span class="warn">{g.untagged_points} point(s) have no source tag.</span>')
                 parts.append(f"Written {esc(ai.ist(entry['at']))} by {esc(entry['model'].replace(' · ', ', '))}.")
+                late = [SOURCE_LABELS[n] for n in entry.get("missing", []) if n in results]
+                if late and checks is None:
+                    parts.append(f"Written before {esc(', '.join(late))} answered: press Write it again to include "
+                                 f"{'it' if len(late) == 1 else 'them'}.")
                 st.markdown('<div class="hcl-check">Automatic check: ' + " ".join(parts) + "</div>",
                             unsafe_allow_html=True)
+            if checks is not None:
+                return False  # the buttons and questions come once every source is in
             c1, c2 = st.columns([1, 1.25], vertical_alignment="center")
             if c1.button("Try again" if "error" in entry else "Write it again", key=f"regen_{k}",
                          icon=":material/refresh:", width="stretch"):
                 st.session_state.briefs[k] = {"again": True}
+                st.session_state.brief_gen[k] = st.session_state.brief_gen.get(k, 0) + 1
                 st.rerun()
             with c2:
                 report_button(p, results, entry, g)
 
+            facts = ai.build_facts(p[0], p[1], results)
             chat = st.session_state.chats.setdefault(k, [])
             thread = st.container()  # keeps questions and answers above the input box
             with thread:
@@ -863,6 +910,7 @@ def render_board(p, results) -> None:
                                 answer = f"The AI couldn't answer: {e}"
                         st.markdown(answer)
                 chat.append((question, answer))
+    return False
 
 
 def report_button(p, results, entry: dict | None, g) -> None:
@@ -886,7 +934,8 @@ def foot(res: SourceResult | None) -> None:
 def status_note(res: SourceResult | None) -> bool:
     """Shows the message for anything other than a successful result. Returns True when there is data to show."""
     if res is None:
-        st.markdown('<div class="hcl-note">Not checked yet.</div>', unsafe_allow_html=True)
+        st.markdown('<div class="hcl-note hcl-live"><span class="hcl-dot"></span>Checking now: this fills in as soon '
+                    "as the source answers.</div>", unsafe_allow_html=True)
         return False
     if res.status != "ok":
         st.markdown(f'<div class="hcl-note">{esc(res.message or "No data.")}</div>', unsafe_allow_html=True)
@@ -1136,7 +1185,8 @@ def _footprint_block(fp, cx, kind: str) -> None:
 
 @st.cache_data(ttl=3600, show_spinner="Drawing the site plan sheet…", max_entries=64)
 def sheet_png(key: str, drawn: str, lat: float, lon: float, _data, _base) -> bytes:
-    return siteplan.draw(_data, lat, lon, drawn, _base)
+    # On the photo it is a JPEG: about a tenth of the size of a PNG, so it reaches a phone much sooner.
+    return siteplan.draw(_data, lat, lon, drawn, _base, fmt="jpeg" if drawn == "satellite" else "png")
 
 
 def site_sheet(key: str, style: str, data, lat: float, lon: float) -> tuple[bytes, str]:
@@ -1154,8 +1204,9 @@ NEAR_M = BUILDING_NEAR_M
 
 def sheet_data(p):
     """The building answer for the selected spot, when there is something to draw a site plan sheet from."""
-    results = st.session_state.spots.get(pkey(p)) if p is not None else None
-    b = (results or {}).get("building")
+    if p is None:
+        return None
+    b = spot_results(p)[0].get("building")
     if b is None or b.data is None:
         return None
     if b.status == "ok" or (b.status == "empty" and b.data.context):
@@ -1193,8 +1244,10 @@ def render_sheet_card() -> None:
             note += " The satellite picture couldn't be fetched just now, so it is drawn as a blueprint."
         st.caption(note)
         slug = "".join(ch if ch.isalnum() else "-" for ch in (name or "spot").lower()).strip("-")[:40] or "spot"
-        st.download_button("Download the site plan sheet (PNG)", data=png, file_name=f"{slug}-site-plan-{drawn}.png",
-                           mime="image/png", icon=":material/download:", key=f"sheet_dl_{key}_{drawn}")
+        ext, mime, kind = ("jpg", "image/jpeg", "JPEG") if drawn == "satellite" else ("png", "image/png", "PNG")
+        st.download_button(f"Download the site plan sheet ({kind})", data=png,
+                           file_name=f"{slug}-site-plan-{drawn}.{ext}", mime=mime, icon=":material/download:",
+                           key=f"sheet_dl_{key}_{drawn}")
 
 
 def render_access_points(data) -> None:
@@ -1222,8 +1275,7 @@ def tab_building(p, results) -> None:
     pl = results.get("plans")
     data = b.data if b is not None and b.data is not None else None
     if b is None:
-        st.markdown('<div class="hcl-note">Not checked yet. Click <b>Check again</b> above.</div>',
-                    unsafe_allow_html=True)
+        status_note(None)  # still on its way
     elif b.status == "ok" and data is not None:
         if data.building is not None:
             _footprint_block(data.building, data.complex, "building")
@@ -1329,10 +1381,10 @@ def tab_siteplans(p, results) -> None:
     st.caption("The portal links are fixed reference links, not live data. The web search above is live.")
 
 
-def render_tabs(p, results) -> None:
+def render_tabs(p, results, final: bool = True) -> None:
     def count(name):
         r = results.get(name)
-        if r is None or r.status != "ok" or not r.data:
+        if not final or r is None or r.status != "ok" or not r.data:
             return ""
         n = {"roadworks": lambda d: len(d.incidents), "osm": lambda d: len(d.sites),
              "rera": lambda d: len(d.projects), "news": lambda d: len(d.articles),
@@ -1357,6 +1409,28 @@ def render_tabs(p, results) -> None:
         tab_news(results.get("news"))
 
 
+def panel_body(p, results, checks: live.Checks | None) -> bool:
+    """The details for the spot, drawn from whatever has arrived. Returns True while anything is still coming."""
+    with st.container(key="spot_head"):
+        render_location(p, results, checks)
+        render_strip(results)
+    st.write("")
+    writing = render_board(p, results, checks)
+    st.write("")
+    with st.container(key="detail_tabs"):
+        render_tabs(p, results, final=checks is None)
+    return checks is not None or writing
+
+
+def needs_refresh(p, checks: live.Checks | None) -> bool:
+    if checks is not None:
+        return True
+    if get_llm() is None:
+        return False
+    entry = st.session_state.briefs.get(pkey(p))
+    return entry is None or bool(entry.get("again"))
+
+
 def render_panel(snap: dict) -> None:
     flash = st.session_state.pop("flash", None)
     if flash:
@@ -1366,15 +1440,24 @@ def render_panel(snap: dict) -> None:
         with st.container(key="intro_card"):
             render_intro(snap)
         return
-    results = get_results(p)
-    with st.container(key="spot_head"):
-        render_location(p, results)
-        render_strip(results)
-    st.write("")
-    render_board(p, results)
-    st.write("")
-    with st.container(key="detail_tabs"):
-        render_tabs(p, results)
+    results, checks = spot_results(p)
+    refresh = 1.0 if needs_refresh(p, checks) else None
+
+    # The details are a fragment: while sources answer and the AI writes, it redraws itself every second
+    # without touching the map; once everything is in, it stays still. The same fragment either way, so the
+    # page doesn't jump when loading ends.
+    @st.fragment(run_every=refresh)
+    def details() -> None:
+        if st.session_state.point != p:
+            return
+        res, chk = spot_results(p)
+        if refresh and "building" in res and not st.session_state.drawn.get(pkey(p)):
+            st.rerun()  # the building is in: redraw the whole page so the map outline and site plan sheet show
+        still = panel_body(p, res, chk)
+        if refresh and not still:
+            st.rerun()  # everything is in: one full redraw, which also stops the refreshing
+
+    details()
 
 
 # ---------------------------------------------------------------- sidebar
@@ -1415,8 +1498,8 @@ def render_sidebar() -> None:
             f"Built by Manoj Kumar Gudla, part of [maNOWj GeoIntel]({portals.GEOINTEL})."
         )
         if st.button("Clear cached data"):
-            st.session_state.spots.clear()
-            st.session_state.briefs.clear()
+            for store in ("spots", "briefs", "drawn", "took", "brief_gen"):
+                st.session_state[store].clear()
             st.rerun()
 
 

@@ -160,8 +160,9 @@ def _overlaps(r, boxes) -> bool:
 
 
 def draw(data: Building, lat: float, lon: float, style: str = "satellite", base: bytes | None = None,
-         title: str | None = None, made: str | None = None) -> bytes:
-    """PNG bytes of the sheet. style "satellite" needs the aerial photo in base; without it, a blueprint."""
+         title: str | None = None, made: str | None = None, fmt: str = "png") -> bytes:
+    """The sheet as PNG bytes, or JPEG with fmt="jpeg" (a photo-based sheet is about a tenth of the size as JPEG,
+    so it reaches a phone much faster). style "satellite" needs the aerial photo in base; without it, a blueprint."""
     minx, miny, maxx, maxy = extent(data, lat, lon)
     metres_per_px = (maxx - minx) / W * math.cos(math.radians(lat_of((miny + maxy) / 2)))
 
@@ -395,7 +396,10 @@ def draw(data: Building, lat: float, lon: float, style: str = "satellite", base:
     s.text((sx + bar / 2, sy + 30), "Scale", font=f_small, fill=(190, 200, 196), anchor="mm")
 
     out = io.BytesIO()
-    sheet.save(out, "PNG", optimize=True)
+    if fmt == "jpeg":
+        sheet.save(out, "JPEG", quality=86, optimize=True, progressive=True)
+    else:
+        sheet.save(out, "PNG", compress_level=6)
     return out.getvalue()
 
 

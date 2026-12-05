@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import threading
 import time
+from typing import Iterator
 
 from hcl import config
 
@@ -38,9 +39,14 @@ class LLM:
     def generate(self, system: str, prompt: str, images: list[bytes] | None = None, max_tokens: int = 4096) -> str:
         raise NotImplementedError
 
+    def stream(self, system: str, prompt: str, max_tokens: int = 4096) -> Iterator[str]:
+        """The answer in pieces as the model writes it. Providers without streaming here give it in one piece."""
+        yield self.generate(system, prompt, max_tokens=max_tokens)
+
 
 class GeminiLLM(LLM):
     provider = "gemini"
+    _think_low = True  # Gemini 3 answers sooner when told to think "low"; switched off if a model refuses it
 
     def __init__(self, api_key: str, model: str | None):
         from google import genai
@@ -49,42 +55,77 @@ class GeminiLLM(LLM):
         self._candidates = [model] if model else list(DEFAULT_MODELS["gemini"])
         self.model = self._candidates[0]
 
+    def _config(self, system: str, max_tokens: int):
+        from google.genai import types
+
+        # Temperature stays at Gemini 3's default: Google advises against lowering it for these models.
+        extra = {"thinking_config": types.ThinkingConfig(thinking_level="low")} if self._think_low else {}
+        return types.GenerateContentConfig(system_instruction=system, max_output_tokens=max_tokens, **extra)
+
     def generate(self, system, prompt, images=None, max_tokens=4096):
+        return "".join(self._answer(system, prompt, images, max_tokens, streaming=False))
+
+    def stream(self, system, prompt, max_tokens=4096):
+        yield from self._answer(system, prompt, None, max_tokens, streaming=True)
+
+    def _answer(self, system, prompt, images, max_tokens, streaming: bool) -> Iterator[str]:
+        """Tries each model in turn: a busy one (5xx) gets one more try after a short pause; a missing (404) or
+        rate-limited (429) one hands over to the next, since free-tier limits are per model."""
         from google.genai import errors, types
 
         contents = [types.Part.from_bytes(data=img, mime_type="image/jpeg") for img in images or []] + [prompt]
         tried: list[str] = []
         codes: set[int] = set()
         for model in self._candidates:
-            for attempt in (1, 2):  # a busy model gets one more try after a short pause
+            retried = False
+            while True:
+                given = False  # once text has been passed on, a failure can't be hidden by asking again
                 try:
-                    resp = self._client.models.generate_content(
-                        model=model,
-                        contents=contents,
-                        config=types.GenerateContentConfig(
-                            system_instruction=system, temperature=0.2, max_output_tokens=max_tokens
-                        ),
-                    )
+                    config = self._config(system, max_tokens)
+                    if streaming:
+                        for chunk in self._client.models.generate_content_stream(model=model, contents=contents,
+                                                                                 config=config):
+                            piece = chunk.text or ""
+                            if piece:
+                                given = True
+                                yield piece
+                    else:
+                        resp = self._client.models.generate_content(model=model, contents=contents, config=config)
+                        text = (resp.text or "").strip()
+                        if text:
+                            given = True
+                            yield text
+                    if not given:
+                        raise LLMError("Gemini returned an empty answer. Try again.")
+                    self.model = model
+                    return
+                except LLMError:
+                    raise
                 except errors.ClientError as e:
+                    if given:
+                        raise LLMError(f"Gemini stopped part-way ({e.code}). Try again.") from e
+                    if e.code == 400 and self._think_low and "think" in str(e).lower():
+                        self._think_low = False  # this model takes no thinking level: ask again without one
+                        continue
                     if e.code in (400, 401, 403) and "key" in str(e).lower():
                         raise LLMError("Gemini rejected the API key. Check GEMINI_API_KEY in your app secrets.") from e
                     if e.code not in (404, 429):
                         raise LLMError(f"Gemini could not answer ({e.code}).") from e
                     codes.add(e.code)  # 404: model not open to this key; 429: its free limit is used up
-                    break  # free-tier limits are per model, so the next model may still answer
+                    break
                 except errors.APIError as e:  # 5xx: Google's servers are busy or failing
+                    if given:
+                        raise LLMError(f"Gemini stopped part-way ({e.code}). Try again.") from e
                     codes.add(e.code)
-                    if e.code in _BUSY and attempt == 1:
+                    if e.code in _BUSY and not retried:
+                        retried = True
                         time.sleep(_RETRY_PAUSE_S)
                         continue
                     break
                 except Exception as e:  # network problems
+                    if given:
+                        raise LLMError(f"Gemini stopped part-way ({e.__class__.__name__}). Try again.") from e
                     raise LLMError(f"Could not reach Gemini ({e.__class__.__name__}).") from e
-                self.model = model
-                text = (resp.text or "").strip()
-                if not text:
-                    raise LLMError("Gemini returned an empty answer. Try again.")
-                return text
             tried.append(model)
         if codes <= {404}:
             raise LLMError(

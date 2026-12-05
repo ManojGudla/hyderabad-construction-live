@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import re
 import time
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 
 from hcl import config
 from hcl.cache import ok_result, ttl_cache
@@ -43,34 +44,63 @@ DETAIL_KEYS = [
 ]
 
 
-def run_overpass(query: str, timeout: float) -> dict:
+HEDGE_AFTER_S = 4.0  # a server that hasn't answered by then gets company: the next server is asked too
+_POOL = ThreadPoolExecutor(max_workers=16, thread_name_prefix="overpass")
+
+
+def _ask(endpoint: str, query: str, timeout: float) -> dict:
+    r = request(
+        "POST",
+        endpoint,
+        data={"data": query},
+        headers={"User-Agent": config.user_agent(), "Accept": "application/json"},
+        timeout=timeout,
+    )
+    if r.status_code != 200:
+        raise SourceError(f"Overpass returned {r.status_code} (busy or rate-limited).")
+    body = json_or_none(r)
+    if not isinstance(body, dict) or not isinstance(body.get("elements"), list):
+        raise SourceError("Overpass sent an unexpected answer.")
+    # Overpass reports timeouts / memory limits in "remark" alongside a partial answer
+    if re.search(r"runtime error|timed out|out of memory", str(body.get("remark", "")), re.I):
+        raise SourceError("Overpass was too busy to finish the query.")
+    return body
+
+
+def run_overpass(query: str, timeout: float, hedge_after: float = HEDGE_AFTER_S) -> dict:
+    """Asks the public Overpass servers one after another, without waiting out a slow one: when a server fails,
+    or hasn't answered within `hedge_after` seconds, the next one is asked as well. The first good answer wins,
+    so one busy server costs seconds instead of its whole timeout."""
+    queue = list(ENDPOINTS)
+    running: dict[Future, str] = {}
     last = "Overpass did not answer."
-    for endpoint in ENDPOINTS:
-        try:
-            r = request(
-                "POST",
-                endpoint,
-                data={"data": query},
-                headers={"User-Agent": config.user_agent(), "Accept": "application/json"},
-                timeout=timeout,
-            )
-        except SourceError as e:
-            last = str(e)
+    give_up = time.time() + timeout + 2
+
+    def ask_next() -> None:
+        endpoint = queue.pop(0)
+        running[_POOL.submit(_ask, endpoint, query, timeout)] = endpoint
+
+    ask_next()
+    while running:
+        left = give_up - time.time()
+        if left <= 0:
+            break
+        done, _ = wait(list(running), timeout=min(hedge_after, left) if queue else left,
+                       return_when=FIRST_COMPLETED)
+        if not done:
+            if queue:
+                ask_next()
             continue
-        if r.status_code != 200:
-            last = f"Overpass returned {r.status_code} (busy or rate-limited)."
-            if r.status_code in (429, 504):
-                time.sleep(1.0)  # a short pause before the next server
-            continue
-        body = json_or_none(r)
-        if not isinstance(body, dict) or not isinstance(body.get("elements"), list):
-            last = "Overpass sent an unexpected answer."
-            continue
-        # Overpass reports timeouts / memory limits in "remark" alongside a partial answer
-        if re.search(r"runtime error|timed out|out of memory", str(body.get("remark", "")), re.I):
-            last = "Overpass was too busy to finish the query."
-            continue
-        return body
+        for f in done:
+            running.pop(f)
+            try:
+                return f.result()
+            except SourceError as e:
+                last = str(e)
+            except Exception as e:  # noqa: BLE001 - one broken answer must not hide the others
+                last = f"Overpass could not be reached ({e.__class__.__name__})."
+        if queue:
+            ask_next()  # a server failed: try the next one straight away
     raise SourceError(last)
 
 
@@ -278,7 +308,7 @@ def _spot_result(body: dict, lat: float, lon: float, started: float) -> SourceRe
 def city_layer() -> SourceResult:
     started = time.time()
     try:
-        body = run_overpass(city_query(), timeout=95)
+        body = run_overpass(city_query(), timeout=95, hedge_after=40)
     except SourceError as e:
         return SourceResult("error", meta.OSM, now_iso(), message=str(e), seconds=time.time() - started)
     geojson = parse_city(body)

@@ -105,7 +105,7 @@ def _one(query: str, topic: str) -> tuple[list[PlanHit], list[tuple[str, str]]]:
         headers["X-Tavily-Access-Mode"] = "keyless"
     payload = {"query": query, "max_results": 6, "search_depth": "basic", "include_images": True,
                "include_image_descriptions": True, "topic": "general", "country": "india"}
-    r = request("POST", TAVILY, json=payload, headers=headers, timeout=20)
+    r = request("POST", TAVILY, json=payload, headers=headers, timeout=12)
     if r.status_code != 200:
         raise SourceError(_explain(r.status_code, json_or_none(r)))
     return parse(json_or_none(r) or {}, topic)

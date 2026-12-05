@@ -10,13 +10,15 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import threading
+import time
 from dataclasses import dataclass, field
 from datetime import datetime
+from typing import Iterator
 from zoneinfo import ZoneInfo
 
 from hcl import config
 from hcl.ai.llm import LLM
-from hcl.cache import ttl_cache
 from hcl.models import SourceResult
 
 IST = ZoneInfo(config.TIMEZONE)
@@ -226,6 +228,7 @@ Rules you must follow:
 4. A source whose status is "empty", "error" or "not_configured" belongs under Data gaps. An empty source never proves that there is no construction.
 5. Satellite readings are signals, not confirmation. News and Web headlines are matched by place name and may not be about this exact spot, and a headline about an approval is not the approved plan itself. Say so when you use them.
 6. Plain English, no hype, at most 170 words.
+7. If the JSON lists sources under "not_in_yet", they had not answered when you wrote: name them under Data gaps.
 
 Answer in exactly this Markdown layout:
 **Headline:** one sentence on what is happening at or near this spot.
@@ -258,16 +261,47 @@ def _hash(*parts: str) -> str:
     return hashlib.sha256("\x1f".join(parts).encode()).hexdigest()[:16]
 
 
-@ttl_cache(3600, keep=lambda r: bool(r))
-def _cached_generate(cache_key: str, llm: LLM, system: str, prompt: str) -> str:  # cache_key keeps entries apart
-    return llm.generate(system, prompt, max_tokens=4096)
+_written: dict[str, tuple[float, str]] = {}  # briefs already written, by facts and model, for an hour
+_written_lock = threading.Lock()
+WRITTEN_KEEP_S = 3600
+
+
+def _remembered(key: str) -> str | None:
+    with _written_lock:
+        hit = _written.get(key)
+    return hit[1] if hit and hit[0] > time.time() else None
+
+
+def _remember(key: str, text: str) -> None:
+    with _written_lock:
+        _written[key] = (time.time() + WRITTEN_KEEP_S, text)
+        if len(_written) > 300:
+            for k in sorted(_written, key=lambda k: _written[k][0])[:100]:
+                _written.pop(k, None)
+
+
+def stream_brief(llm: LLM, facts: dict, fresh: bool = False) -> Iterator[str]:
+    """The brief in pieces as the model writes it. A brief already written for the same facts comes back at once
+    (unless fresh), so a second click on the same spot, or a second viewer, costs no new AI request."""
+    fj = facts_json(facts)
+    key = _hash("brief", llm.provider, llm.model, fj)
+    if not fresh:
+        hit = _remembered(key)
+        if hit:
+            yield hit
+            return
+    prompt = f"Facts (JSON):\n```json\n{fj}\n```\nWrite the site brief."
+    parts: list[str] = []
+    for piece in llm.stream(BRIEF_SYSTEM, prompt, max_tokens=4096):
+        parts.append(piece)
+        yield piece
+    text = "".join(parts).strip()
+    if text:
+        _remember(key, text)
 
 
 def write_brief(llm: LLM, facts: dict, fresh: bool = False) -> str:
-    fj = facts_json(facts)
-    prompt = f"Facts (JSON):\n```json\n{fj}\n```\nWrite the site brief."
-    call = _cached_generate.fresh if fresh else _cached_generate
-    return call(_hash("brief", llm.provider, llm.model, fj), llm, BRIEF_SYSTEM, prompt)
+    return "".join(stream_brief(llm, facts, fresh)).strip()
 
 
 def answer_question(llm: LLM, facts: dict, question: str, history: list[tuple[str, str]]) -> str:

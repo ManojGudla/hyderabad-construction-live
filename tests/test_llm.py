@@ -79,3 +79,39 @@ def test_every_model_rate_limited_says_so():
     g = gemini({A: [limit()], B: [limit()], C: [limit()]})
     with pytest.raises(llm_mod.LLMError, match="free request limit"):
         g.generate("system", "prompt")
+
+
+class FakeStreams(FakeModels):
+    def generate_content_stream(self, model, contents, config):
+        self.calls.append(model)
+        self.configs = getattr(self, "configs", []) + [config]
+        outcome = self.script[model].pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return iter(type("Chunk", (), {"text": piece})() for piece in outcome)
+
+
+def streaming(script):
+    g = gemini({})
+    g._client.models = FakeStreams(script)
+    return g
+
+
+def test_the_brief_streams_in_pieces_and_asks_for_low_thinking():
+    g = streaming({A: [["**Headline:** ", "two cranes", " on site."]], B: [], C: []})
+    assert list(g.stream("system", "prompt")) == ["**Headline:** ", "two cranes", " on site."]
+    cfg = g._client.models.configs[0]
+    assert str(cfg.thinking_config.thinking_level).endswith("LOW") and cfg.temperature is None
+
+
+def test_a_busy_model_is_skipped_before_any_text_is_shown():
+    g = streaming({A: [busy(), busy()], B: [["brief"]], C: []})
+    assert "".join(g.stream("system", "prompt")) == "brief" and g.model == B
+
+
+def test_a_model_that_refuses_a_thinking_level_is_asked_again_without_one():
+    refuse = errors.ClientError(400, {"error": {"code": 400, "message": "thinking_level is not supported by this model.",
+                                                "status": "INVALID_ARGUMENT"}})
+    g = streaming({A: [refuse, ["brief"]], B: [], C: []})
+    assert "".join(g.stream("system", "prompt")) == "brief"
+    assert g._think_low is False and g._client.models.configs[1].thinking_config is None

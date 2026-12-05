@@ -117,7 +117,7 @@ def merge(groups: list[list[WebHit]]) -> list[WebHit]:
 
 
 def _get(query: str, days: int | None, topic: str) -> list[WebHit]:
-    r = request("GET", feed_url(query, days), timeout=10, headers={"User-Agent": config.user_agent()})
+    r = request("GET", feed_url(query, days), timeout=8, headers={"User-Agent": config.user_agent()})
     if r.status_code != 200:
         raise SourceError(f"Google News returned {r.status_code}.")
     return parse_feed(r.content[:MAX_FEED_BYTES], topic)

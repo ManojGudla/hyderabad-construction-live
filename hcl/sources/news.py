@@ -73,7 +73,7 @@ def for_place(place: str | None) -> SourceResult:
     query = news_query(place)
     try:
         r = request("GET", f"{DOC_API}?query={quote(query)}&mode=artlist&maxrecords=12&format=json"
-                           "&sort=datedesc&timespan=12w", timeout=12)
+                           "&sort=datedesc&timespan=12w", timeout=8)
         if r.status_code != 200:
             raise SourceError(f"GDELT returned {r.status_code}.")
         try:

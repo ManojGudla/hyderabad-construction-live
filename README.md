@@ -148,8 +148,8 @@ keep it in a Google Sheet, share it as *Anyone with the link can view*, and set
 ## 5. A three-minute demo
 
 1. Open the app. Point out the city pulse numbers, the orange construction areas and the amber/red road works.
-2. Click the busiest stretch in **Where to look first** (or **Kokapet**). The progress list shows each live source
-   answering.
+2. Click the busiest stretch in **Where to look first** (or **Kokapet**). The address comes in about a second, then
+   each part fills in as its live source answers, and the AI brief writes itself as you watch.
 3. Read the **AI Site Brief** aloud, then point at the source tags and the automatic check line under it.
 4. Ask a question in the box, e.g. *"Is any road closed near here, and since when?"*
 5. Click a tower in an IT park: show the **site plan sheet** under the map (switch Satellite and Blueprint,
@@ -167,6 +167,7 @@ keep it in a Google Sheet, share it as *Anyone with the link can view*, and set
 app.py                     Streamlit page: map, details panel, AI brief
 hcl/config.py              Hyderabad bounds, search radii, settings
 hcl/spot.py                Fetches all sources for one point in parallel
+hcl/live.py                Runs those checks and the AI brief in the background, so the page fills in as answers come
 hcl/layers.py              City-wide map layers, loaded in the background
 hcl/sources/               One module per data source (place, osm, building, plans, roadworks, satellite, news, rera, web)
 hcl/city.py                City pulse: live counts and the busiest stretches from the TomTom city feed
@@ -195,6 +196,10 @@ tests/                     Offline tests for every parser, the city pulse, the r
 | `RERA_CSV_URL` | optional Google Sheet CSV instead of the file in the repo |
 
 ## Notes and limits
+- Speed: a click shows the address in about a second and fills in each part as its source answers; nothing waits
+  for the slowest source. A busy Overpass server is not waited out: after 4 seconds the next server is asked too.
+  The AI brief starts once every source is in, or after 12 seconds with the rest marked as not in yet, and
+  Gemini is asked to think "low" so the text starts sooner.
 - Public OpenStreetMap tile and Overpass servers are for light use. For heavy use, switch to a paid tile and
   Overpass provider.
 - TomTom's coverage of road works in India depends on its data partners; an empty result means TomTom reports
