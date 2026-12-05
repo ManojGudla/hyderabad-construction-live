@@ -64,13 +64,28 @@ class Brief:
         return self.finished is not None
 
 
+class Task:
+    """Any other piece of background work, such as the AI reading construction details off web pages."""
+
+    def __init__(self) -> None:
+        self.result = None
+        self.error: str | None = None
+        self.started = time.time()
+        self.finished: float | None = None
+
+    @property
+    def done(self) -> bool:
+        return self.finished is not None
+
+
 _checks: dict[tuple[float, float], Checks] = {}
 _briefs: dict[str, Brief] = {}
+_tasks: dict[str, Task] = {}
 
 
 def _prune() -> None:
     cutoff = time.time() - KEEP_S
-    for store in (_checks, _briefs):
+    for store in (_checks, _briefs, _tasks):
         for k in [k for k, job in store.items() if job.finished and job.finished < cutoff]:
             store.pop(k, None)
 
@@ -130,3 +145,27 @@ def start_brief(key: str, llm: LLM, facts: dict, missing: list[str], fresh: bool
         _briefs[key] = job
         _pool.submit(_write, job, llm, facts, fresh)
         return job
+
+
+def _run_task(task: Task, fn, args: tuple) -> None:
+    try:
+        task.result = fn(*args)
+    except LLMError as e:
+        task.error = str(e)
+    except Exception as e:  # noqa: BLE001
+        task.error = f"Unexpected problem ({e.__class__.__name__})."
+    finally:
+        task.finished = time.time()
+
+
+def start_task(key: str, fn, *args) -> Task:
+    """Runs fn(*args) once per key in the background; later calls with the same key get the same task."""
+    with _lock:
+        _prune()
+        task = _tasks.get(key)
+        if task is not None:
+            return task
+        task = Task()
+        _tasks[key] = task
+        _pool.submit(_run_task, task, fn, args)
+        return task

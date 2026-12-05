@@ -16,6 +16,7 @@ from hcl import config
 from hcl.cache import ok_result, ttl_cache
 from hcl.http import SourceError, json_or_none, now_iso, request
 from hcl.models import PlanHit, PlanSearch, SourceResult
+from hcl.project import mentions
 from hcl.sources import meta
 
 TAVILY = "https://api.tavily.com/search"
@@ -37,10 +38,22 @@ NEWS = ("thehindu.com", "timesofindia.indiatimes.com", "deccanchronicle.com", "t
         "ndtv.com", "indiatoday.in", "financialexpress.com", "realty.economictimes.indiatimes.com")
 
 
-def queries(name: str, building_name: str | None) -> list[tuple[str, str]]:
-    """(topic, query). Every search also asks for pictures with their descriptions, so plan drawings show first."""
+KIND_ORDER = {"Government": 0, "PDF": 1, "Property portal": 2, "News": 3, "Other website": 4}
+
+
+def queries(name: str, building_name: str | None, building: bool = False) -> list[tuple[str, str]]:
+    """(topic, query). Every search also asks for pictures with their descriptions, so plan drawings show first.
+    A project being built is searched for its site plan, floor plans, RERA disclosures and construction progress;
+    a standing building for its plans, approvals and developer."""
     b = building_name if building_name and building_name.lower() not in name.lower() else None
     full = f"{name} {b}" if b else name
+    if building:
+        return [
+            ("Site and master plans", f"{name} Hyderabad site plan master plan layout"),
+            ("Floor and building plans", f"{full} Hyderabad floor plan brochure towers"),
+            ("Approvals", f"{name} Hyderabad TG-RERA registration HMDA building permission approval"),
+            ("Construction and developer", f"{name} Hyderabad construction status progress possession developer"),
+        ]
     return [
         ("Site and master plans", f"{name} Hyderabad site plan master plan layout"),
         ("Floor and building plans", f"{full} Hyderabad floor plan building plan brochure"),
@@ -73,7 +86,7 @@ def parse(body: dict, topic: str) -> tuple[list[PlanHit], list[tuple[str, str]]]
         hits.append(PlanHit(title=str(r.get("title") or url).strip()[:200], url=url,
                             domain=(urlparse(url).hostname or "").removeprefix("www."),
                             snippet=snippet[:280] + ("…" if len(snippet) > 280 else ""), kind=kind_of(url),
-                            topic=topic))
+                            topic=topic, text=snippet[:1500]))
     images: list[tuple[str, str]] = []
     for im in (body or {}).get("images") or []:
         if isinstance(im, str):
@@ -112,12 +125,12 @@ def _one(query: str, topic: str) -> tuple[list[PlanHit], list[tuple[str, str]]]:
 
 
 @ttl_cache(24 * 3600, keep=ok_result)
-def search(name: str | None, building_name: str | None = None) -> SourceResult:
+def search(name: str | None, building_name: str | None = None, building: bool = False) -> SourceResult:
     if not name:
         return SourceResult("empty", meta.PLANS, now_iso(),
                             message="No building or place name was found here, so there was nothing to search for.")
     started = time.time()
-    plan = queries(name, building_name)
+    plan = queries(name, building_name, building)
     hits: list[PlanHit] = []
     images: list[tuple[str, str]] = []
     errors: list[str] = []
@@ -136,17 +149,26 @@ def search(name: str | None, building_name: str | None = None) -> SourceResult:
         key = h.url.split("#")[0].rstrip("/")
         if key not in seen:
             seen.add(key)
+            h.matches = mentions(f"{h.title} {h.text} {h.url.replace('-', ' ').replace('/', ' ')}", name)
             unique.append(h)
+    # pages that name the project first, official and documents before portals and news; otherwise as found
+    unique.sort(key=lambda h: (not h.matches, KIND_ORDER.get(h.kind, 5)))
     pics: list[tuple[str, str]] = []
     for u, d in images:
         if u not in {p[0] for p in pics}:
             pics.append((u, d))
-    pics.sort(key=lambda im: 0 if looks_like_plan(*im) else 1)  # plan drawings first, otherwise as found
+
+    def named(im: tuple[str, str]) -> bool:
+        return mentions(f"{im[1]} {im[0].rsplit('/', 1)[-1].replace('-', ' ').replace('_', ' ')}", name)
+
+    # plan drawings that name the project first, then other plan drawings, then pictures that name it
+    pics.sort(key=lambda im: (not (looks_like_plan(*im) and named(im)), not looks_like_plan(*im), not named(im)))
     took = time.time() - started
     if errors and not unique:
         return SourceResult("error", meta.PLANS, now_iso(), message=errors[0], seconds=took)
     data = PlanSearch(name=name, hits=unique, images=pics[:12], queries=[q for _t, q in plan],
-                      keyless=not config.setting("TAVILY_API_KEY"))
+                      keyless=not config.setting("TAVILY_API_KEY"), building=building,
+                      matched_images=sum(1 for im in pics[:12] if named(im)))
     if not unique:
         return SourceResult("empty", meta.PLANS, now_iso(), data=data, seconds=took,
                             message=f"The web search found no page about plans or construction for {name}.")

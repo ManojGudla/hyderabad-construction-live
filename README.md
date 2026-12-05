@@ -22,28 +22,48 @@ go straight to the exact point. Names and addresses are looked up in two free Op
 Photon); when OpenStreetMap doesn't hold a house or plot number, the search steps down to the street, the area or
 the PIN code and says which level it matched.
 
+## What is being built here
+
+The **Construction** tab answers that first, in this order:
+- a **verdict** (construction here, nearby, signs only, or none) with the evidence source by source: OpenStreetMap
+  sites, TomTom road works, Sentinel-2 ground change, RERA and news;
+- the **project at the spot**, and how the app found it: a construction site the click falls inside, a building
+  mapped as under construction, a named site within 150 m, a RERA project within 300 m, or the campus or building
+  at the click. Each answer says how sure it is (identified, likely match, not identified);
+- **construction details from the web** (developer, towers, floors, units, land area, status, possession, RERA
+  number…), read by the AI off the pages that name the project. Every value is checked against its page's text
+  before it is shown, and links to that page;
+- the project's **site plan and documents**: plan pictures that name the project first, TG-RERA registration
+  numbers (P024…) found on those pages, and pages grouped as site plans, floor plans, approvals and progress. Pages
+  that don't name the project are kept apart, as they may be about something else;
+- links to leave a note for OpenStreetMap mappers, or map it yourself, when something is missing.
+
 ## Click a building
 
 Click any building, for example a tower in an IT park, and you get:
 - a **site plan sheet** under the map, drawn by the app from the GIS data mapped there: the building highlighted,
   its campus boundary, the buildings around it with their names and floors, roads, parking, entrances and gates,
-  with a north arrow, a scale bar and a title block. Switch between **Satellite** (drawn over Esri World Imagery)
-  and **Blueprint**, and download it as a PNG. It shows what is mapped in OpenStreetMap, not an approved plan, and
-  says so on the sheet. When no building is mapped at the spot, the sheet is drawn around the click instead;
-- in the **Building & plans** tab, the building outline from OpenStreetMap, drawn on the map, with its footprint
+  with a north arrow, a scale bar and a title block. Switch between **Satellite** (drawn over Esri World Imagery),
+  **Blueprint** and **3D**, and download the sheet as an image. It shows what is mapped in OpenStreetMap, not an
+  approved plan, and says so on the sheet. When no building is mapped at the spot, it is drawn around the click;
+- a **3D model** of the buildings around it, raised to their mapped height or floors (the tooltip says which, so
+  missing floors stand out), with the selected building in green and buildings under construction in orange;
+- in the **Building** tab, the building outline from OpenStreetMap, drawn on the map, with its footprint
   area (m² and sq ft), floors, height and address where they are mapped, and the named campus around it; download
   the footprint as **GeoJSON** (QGIS, ArcGIS) or **KML** (Google Earth);
 - the **access points** mapped around it (entrances and gates within 200 m), with their coordinates and distance
   from the building;
-- a live **web search** for its site plan, master plan, floor and building plans, brochures, approvals (RERA,
-  environmental clearance, HMDA) and construction, on any website, with the pictures it finds shown first, plan
-  drawings ahead of photos (Tavily; works without a key, a free `TAVILY_API_KEY` lifts the rate limit);
+- a live **web search** for the project's site plan, master plan, floor plans, brochures, approvals (RERA,
+  environmental clearance, HMDA) and construction progress, on any website, shown in the Construction tab (Tavily;
+  works without a key, a free `TAVILY_API_KEY` lifts the rate limit);
 - ready-made Google searches (plan PDFs, plan pictures, environmental clearance, TG-RERA, property portals);
 - one-click views of the same building in Google Earth 3D, Street View, Apple Maps, Bing aerial, Esri Wayback
   (past satellite pictures, to see the construction year by year), Wikimapia and Mapillary.
 
 The map has **Streets, Satellite, Satellite + labels, Terrain and Dark** styles. Its credit line shows when the map
-opens and then folds into an (i) button.
+opens and then folds into an (i) button. Every site, project and road work in the lists has a **Show on map**
+button that moves the spot there, and the Satellite tab has a **before/after slider** to wipe between the two
+pictures. **About the data** under the search box lists every source, how fresh it is and its licence.
 
 ## What a click shows
 
@@ -52,7 +72,7 @@ opens and then folds into an (i) button.
 | Road works, road closures, lane closures within 1.5 km | TomTom Traffic Incidents API | Live | Free TomTom key |
 | Construction mapped within 500 m (buildings, sites, roads, flyovers, metro) | OpenStreetMap via Overpass API | Minutes after volunteers edit | None |
 | Satellite pictures (latest vs. about a year ago) and a vegetation / built-up index trend | Copernicus Sentinel-2 (Copernicus Data Space Ecosystem) | New pass about every 5 days | Free Copernicus account |
-| Real-estate projects within 1.5 km | Your list of TG-RERA registered projects (`data/rera_projects.csv`) | As recent as your last check | None |
+| TG-RERA registrations (P024…) named on the web pages about the project, plus your own list of registered projects within 1.5 km (`data/rera_projects.csv`, optional) | Tavily web search; your list | Searched the moment you click | None |
 | Recent news that mentions the place | GDELT DOC 2.0 API | Indexed within hours | None |
 | **Building**: outline, footprint, floors, campus, and a **site plan sheet** with roads, parking, entrances and gates | OpenStreetMap via Overpass API; sheet over Esri World Imagery | Minutes after volunteers edit | None |
 | **Plans and documents** for the building: site and floor plans, brochures, approvals, with plan pictures first | Tavily web search | Searched the moment you click | None (a free key lifts the limit) |
@@ -152,10 +172,10 @@ keep it in a Google Sheet, share it as *Anyone with the link can view*, and set
    each part fills in as its live source answers, and the AI brief writes itself as you watch.
 3. Read the **AI Site Brief** aloud, then point at the source tags and the automatic check line under it.
 4. Ask a question in the box, e.g. *"Is any road closed near here, and since when?"*
-5. Click a tower in an IT park: show the **site plan sheet** under the map (switch Satellite and Blueprint,
-   download it), then **Building & plans** for the footprint, access points and plan pictures from the web.
+5. Open the **Construction** tab: the verdict, the project and how it was found, the details read off the web
+   (each linked to its page), and the site plan pictures. Then switch the site plan under the map to **3D**.
 6. Open **Approvals**: the live web search for approvals and works here, and the official portals for the plans.
-7. Open **Satellite**: before/after pictures, the index trend, then **Compare the two pictures with AI**.
+7. Open **Satellite**: drag the before/after slider, show the index trend, then **Compare the two pictures with AI**.
 8. Click **Download site report** to hand over everything with its sources.
 9. Open the sidebar (top-left arrow) to show the system status and the honesty rules.
 
@@ -168,6 +188,9 @@ app.py                     Streamlit page: map, details panel, AI brief
 hcl/config.py              Hyderabad bounds, search radii, settings
 hcl/spot.py                Fetches all sources for one point in parallel
 hcl/live.py                Runs those checks and the AI brief in the background, so the page fills in as answers come
+hcl/project.py             Names the project at a spot, the construction verdict, TG-RERA numbers on web pages
+hcl/model3d.py             The 3D model of the buildings around a spot (pydeck)
+hcl/ai/details.py          Construction details the AI reads off web pages, each checked against its page
 hcl/layers.py              City-wide map layers, loaded in the background
 hcl/sources/               One module per data source (place, osm, building, plans, roadworks, satellite, news, rera, web)
 hcl/city.py                City pulse: live counts and the busiest stretches from the TomTom city feed
@@ -196,6 +219,10 @@ tests/                     Offline tests for every parser, the city pulse, the r
 | `RERA_CSV_URL` | optional Google Sheet CSV instead of the file in the repo |
 
 ## Notes and limits
+- Reliability: every part of the page is drawn separately, so if one source or one part fails, it says so in one
+  line and the rest of the page carries on. Library versions are pinned, and `tests/test_app.py` runs the whole
+  page with sample answers (landing page, a clicked spot while loading and when everything is in, the AI brief and
+  the details read off the web).
 - Speed: a click shows the address in about a second and fills in each part as its source answers; nothing waits
   for the slowest source. A busy Overpass server is not waited out: after 4 seconds the next server is asked too.
   The AI brief starts once every source is in, or after 12 seconds with the rest marked as not in yet, and

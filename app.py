@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import html
 import json
+import logging
 import os
 import sys
 from datetime import datetime
@@ -44,17 +45,20 @@ from branca.element import MacroElement  # noqa: E402
 from jinja2 import Template  # noqa: E402
 import pandas as pd  # noqa: E402
 import streamlit as st  # noqa: E402
+import streamlit.components.v1 as components  # noqa: E402
 from streamlit_folium import st_folium  # noqa: E402
 
-from hcl import city, config, layers, live, locate, portals, report, siteplan  # noqa: E402
+from hcl import city, config, layers, live, locate, model3d, portals, project, report, siteplan  # noqa: E402
 from hcl.ai import brief as ai  # noqa: E402
+from hcl.ai import details as ai_details  # noqa: E402
 from hcl.ai.llm import PROVIDER_NAMES, LLMError, get_llm  # noqa: E402
 from hcl.models import SourceResult  # noqa: E402
-from hcl.present import FRESHNESS, ago, distance, source_line, tile_status, with_crosshair  # noqa: E402
+from hcl.present import FRESHNESS, ago, compare_html, distance, source_line, tile_status, with_crosshair  # noqa: E402
 from hcl.sources import place as place_src  # noqa: E402
 from hcl.sources import rera as rera_src  # noqa: E402
 from hcl.sources import satellite as sat_src  # noqa: E402
 from hcl.sources import building as bld_src  # noqa: E402
+from hcl.sources import meta as src_meta  # noqa: E402
 from hcl.sources.osm import BUILDING_NEAR_M  # noqa: E402
 
 # Palette
@@ -71,10 +75,11 @@ SOURCES = [  # (key in results, tile title)
     ("roadworks", "Road works"),
     ("osm", "Mapped sites"),
     ("satellite", "Satellite"),
-    ("rera", "RERA list"),
+    ("rera", "RERA"),
     ("news", "News"),
     ("web", "Approvals news"),
 ]
+log = logging.getLogger("hcl")
 ALL_SOURCES = ["place", "building", "osm", "roadworks", "rera", "web", "news", "plans", "satellite"]
 BRIEF_WAIT_S = 12  # the AI brief starts when every source is in, or after this long once the address and map are in
 SOURCE_LABELS = {
@@ -122,10 +127,12 @@ def init_state() -> None:
     ss.setdefault("took", {})  # point key -> seconds all the live checks took
     ss.setdefault("chats", {})
     ss.setdefault("compare", {})
-    ss.setdefault("layer_snapshot", {})
+    ss.setdefault("layer_snapshot", {})  # the copy the map draws: changes only when the map moves anyway
+    ss.setdefault("live_snapshot", {})  # the newest copy: the live counts and the header follow this one
     ss.setdefault("search_hits", None)  # results waiting for a pick
     ss.setdefault("search_msg", None)  # (level, text) shown under the search box
     ss.setdefault("located", None)  # how the current spot was found, when it came from the search box
+    ss.setdefault("url_point", None)  # the spot the address bar shows
     if ss.point is None and "lat" in st.query_params and "lon" in st.query_params:
         try:
             lat, lon = float(st.query_params["lat"]), float(st.query_params["lon"])
@@ -138,6 +145,8 @@ def init_state() -> None:
 
 def select_point(lat: float, lon: float, zoom: int | None = None) -> None:
     ss = st.session_state
+    if ss.get("live_snapshot"):  # the map re-centres now, so it can take the newest layers without a jump
+        ss.layer_snapshot = {**ss.layer_snapshot, **ss.live_snapshot}
     ss.point = (round(lat, 5), round(lon, 5))
     ss.center = ss.point
     if zoom:
@@ -198,6 +207,25 @@ def pkey(p: tuple[float, float]) -> str:
     return f"{p[0]:.5f},{p[1]:.5f}"
 
 
+def guard(label: str, fn, *args, default=None, **kwargs):
+    """Draws one part of the page. If that part fails, it says so in one line and the rest of the page carries on;
+    the full error goes to the app's log. (Streamlit's own rerun and stop signals pass straight through.)"""
+    try:
+        return fn(*args, **kwargs)
+    except Exception as e:  # noqa: BLE001 - one broken part must never take the page down
+        log.exception("%s failed", label)
+        st.markdown(f'<div class="hcl-note">{esc(label)} couldn\'t be shown just now ({esc(e.__class__.__name__)}). '
+                    "Everything else on the page still works.</div>", unsafe_allow_html=True)
+        return default
+
+
+def show_on_map(lat: float, lon: float, key: str, label: str = "Show on map") -> None:
+    """A small button that moves the selected spot here and checks it."""
+    if st.button(label, key=f"go_{key}", type="tertiary", icon=":material/my_location:"):
+        select_point(lat, lon, zoom=17)
+        st.rerun()
+
+
 def esc(s) -> str:
     return html.escape(str(s or ""))
 
@@ -217,6 +245,9 @@ CSS = f"""
 .st-key-appbar .hcl-brand {{ border-color: #fff; }}
 .st-key-appbar [data-testid="stWidgetLabel"] p {{ color: #E7F1EA; font-weight: 500; }}
 .st-key-appbar [data-testid="stTooltipIcon"] {{ color: #E7F1EA; }}
+.st-key-appbar button[data-testid="stBaseButton-tertiary"], .st-key-appbar button[data-testid="stBaseButton-tertiary"] p
+  {{ color: #E7F1EA !important; }}
+.st-key-appbar button[data-testid="stBaseButton-tertiary"]:hover p {{ color: #fff !important; text-decoration: underline; }}
 .st-key-appbar [data-testid="stTooltipIcon"] svg, .st-key-appbar [data-testid="stTooltipHoverTarget"] svg {{
   stroke: #E7F1EA; color: #E7F1EA; }}
 .st-key-appbar [data-testid="stTextInputRootElement"] {{ border-color: #fff; background: #fff; min-height: 2.9rem; }}
@@ -241,8 +272,8 @@ h1, h2, h3 {{ letter-spacing: .005em; }}
 .hcl-addr {{ color: {SLATE}; font-size: .92rem; margin: 0; line-height: 1.35; }}
 .hcl-coords {{ font-family: 'IBM Plex Mono', monospace; font-size: .84rem; color: {INK}; }}
 .hcl-loc .hcl-addr + .hcl-addr {{ margin-top: .3rem; }}
-.hcl-live {{ display: flex; align-items: center; gap: .45rem; }}
-.hcl-loc .hcl-live {{ color: {GREEN}; font-weight: 500; }}
+.hcl-busy {{ display: flex; align-items: center; gap: .45rem; }}
+.hcl-loc .hcl-busy {{ color: {GREEN}; font-weight: 500; }}
 .hcl-dot {{ width: .5rem; height: .5rem; border-radius: 50%; background: {GREEN}; flex: none;
   animation: hcl-blink 1.2s ease-in-out infinite; }}
 @keyframes hcl-blink {{ 0%, 100% {{ opacity: .25; }} 50% {{ opacity: 1; }} }}
@@ -360,6 +391,28 @@ h1, h2, h3 {{ letter-spacing: .005em; }}
   margin: .2rem 0 .3rem; }}
 .hcl-sub2 {{ font-family: 'Barlow Condensed', Barlow, sans-serif; font-weight: 600; font-size: 1.12rem; color: {INK};
   margin: 1.1rem 0 .25rem; }}
+/* construction verdict and project card */
+.hcl-verdict {{ border: 1px solid {LINE}; border-left: 5px solid var(--tone); background: #fff; padding: .7rem .9rem .45rem;
+  margin: .4rem 0 .6rem; }}
+.hcl-verdict h3 {{ font-family: 'Barlow Condensed', Barlow, sans-serif; font-weight: 700; font-size: 1.3rem; line-height: 1.2;
+  color: {INK}; margin: 0 0 .4rem; padding: 0; }}
+.hcl-verdict ul {{ list-style: none; margin: 0; padding: 0; }}
+.hcl-verdict li {{ display: flex; gap: .55rem; align-items: baseline; font-size: .9rem; line-height: 1.4; margin: 0 0 .32rem; }}
+.hcl-tag {{ flex: none; font-family: 'IBM Plex Mono', monospace; font-size: .7rem; color: {SLATE}; border: 1px solid {LINE};
+  border-radius: 2px; padding: 0 .3rem; background: #F6F7F6; }}
+.hcl-project {{ border: 1px solid {LINE}; background: #fff; padding: .7rem .9rem .35rem; margin: .2rem 0 .3rem; }}
+.hcl-project-head {{ display: flex; justify-content: space-between; align-items: flex-start; gap: .8rem; }}
+.hcl-project h3 {{ font-family: 'Barlow Condensed', Barlow, sans-serif; font-weight: 700; font-size: 1.45rem; line-height: 1.15;
+  margin: 0; padding: 0; color: {INK}; }}
+.hcl-project p {{ font-size: .9rem; line-height: 1.45; margin: .25rem 0 .3rem; }}
+.hcl-badge {{ flex: none; font-size: .76rem; font-weight: 600; color: var(--tone); border: 1px solid var(--tone);
+  border-radius: 999px; padding: .05rem .55rem; white-space: nowrap; margin-top: .25rem; }}
+.hcl-kv th {{ width: 34%; color: {SLATE}; font-weight: 500; border-bottom: 1px solid #EEF0EE; }}
+.hcl-plain {{ list-style: none; padding: 0; margin: .2rem 0 .3rem; font-size: .9rem; }}
+.hcl-plain li {{ margin: 0 0 .25rem; font-size: .9rem; }}
+.hcl-rera-web .hcl-addr {{ font-size: .88rem; margin-bottom: .6rem; }}
+button[data-testid="stBaseButton-tertiary"] {{ min-height: 0; padding: 0 0 .2rem; color: {GREEN}; }}
+button[data-testid="stBaseButton-tertiary"] p {{ font-size: .84rem; }}
 /* keep the map in view while the details panel scrolls (wide screens only) */
 @media (min-width: 900px) {{
   [data-testid="stColumn"]:has(.st-key-map_col):not(:has(.st-key-sheet_card)) {{ position: sticky; top: 3.2rem;
@@ -405,6 +458,51 @@ def _header_body(snap: dict) -> None:
     with right:
         st.text_input("Search Hyderabad", key="search_q", on_change=on_search, placeholder="Search Hyderabad",
                       label_visibility="collapsed", icon=":material/search:")
+        if st.button("About the data", type="tertiary", icon=":material/info:", key="about"):
+            about_dialog()
+
+
+ABOUT_ROWS = [  # (source, what it gives here, how fresh)
+    (src_meta.ROADWORKS, "Road works, road closures and lane closures", "Live; the city layer every 5 minutes"),
+    (src_meta.OSM, "Construction sites, buildings under construction, metro and road works mapped by volunteers",
+     "Minutes after an edit; the city layer every hour"),
+    (src_meta.BUILDING, "The building at your click, its campus, the buildings, roads, entrances and gates around it",
+     "Minutes after an edit"),
+    (src_meta.PLACE, "The address of your click, and the search box", "Minutes after an edit"),
+    (src_meta.SATELLITE, "Pictures a year apart and a monthly vegetation and built-up index",
+     "A pass about every 5 days, when clouds allow"),
+    (src_meta.PLANS, "Site plans, floor plans, RERA records and construction progress for the project named here",
+     "Searched when you click"),
+    (src_meta.WEB, "News about approvals, construction and public works naming the place", "Searched when you click"),
+    (src_meta.NEWS, "News naming the place", "Indexed within hours"),
+    (src_meta.RERA, "Projects you have checked on the TG-RERA portal (optional)", "When you update your list"),
+]
+
+
+@st.dialog("About the data", width="large")
+def about_dialog() -> None:
+    rows = "".join(
+        f'<tr><td><a href="{esc(m.url)}" target="_blank">{esc(m.name)}</a></td><td>{esc(what)}</td>'
+        f"<td>{esc(fresh)}</td><td>{esc(m.licence)}</td></tr>" for m, what, fresh in ABOUT_ROWS)
+    st.markdown(
+        '<div class="hcl-tablewrap"><table class="hcl-table"><thead><tr><th>Source</th><th>What it gives here</th>'
+        f"<th>How fresh</th><th>Licence</th></tr></thead><tbody>{rows}</tbody></table></div>",
+        unsafe_allow_html=True)
+    st.markdown(
+        "**How a click works.** The app asks every source at once and shows each answer the moment it arrives. It "
+        "then names the project at the spot from what is mapped (a construction site you clicked inside, a building "
+        "under construction, a nearby RERA project, or the campus), searches the web for that project's site plan, "
+        "RERA record and progress, and lets the AI read details off the pages that name it. Every value the AI "
+        "reads is checked against its page's text, and every point in the AI brief carries its source.\n\n"
+        "**What it can't do.** Sanctioned site plans and building permissions are not open data: they are on "
+        "TG-RERA, BuildNow and HMDA, linked in the Approvals tab. A brochure plan found on the web is not the "
+        "sanctioned plan. The map is only as complete as OpenStreetMap is at that spot, and an empty source never "
+        "proves there is no construction.\n\n"
+        "**Fair use and privacy.** OpenStreetMap services are asked only when you click or search, with the app's "
+        "contact address, and their answers are kept in a short-term cache, as their usage policies ask. The app "
+        "has no accounts and stores nothing about you. The AI receives the public facts for the spot and any "
+        "question you type; on Gemini's free tier Google may use what it receives to improve its products, so "
+        "don't type anything private.")
 
 
 def render_search_results() -> None:
@@ -475,20 +573,46 @@ def render_pulse(snap: dict) -> None:
 # ---------------------------------------------------------------- city-wide layers (background)
 def layer_snapshot() -> dict:
     """Layers load in the background; each visitor keeps one copy so the map does not reset on its own."""
-    snap = st.session_state.layer_snapshot
+    snap, newest = st.session_state.layer_snapshot, st.session_state.live_snapshot
     for name in ("construction", "roadworks"):
         if name not in snap:
             layers.start(name)
             res = layers.peek(name)
             if res is not None:
                 snap[name] = res
+                newest.setdefault(name, res)
     return snap
 
 
-@st.fragment(run_every="3s")
-def _poll_layers() -> None:
-    if all(layers.peek(n) is not None for n in ("construction", "roadworks")):
-        st.rerun()
+def live_snapshot() -> dict:
+    """The newest copy of the city layers, for the live counts and the header."""
+    return {**st.session_state.layer_snapshot, **st.session_state.live_snapshot}
+
+
+def poll_layers() -> None:
+    """Every 3 seconds while the city layers load, then every minute: when TomTom (every 5 minutes) or
+    OpenStreetMap (every hour) has newer data, the live counts and the header update. The map keeps its view and
+    takes the new layers on the next click, or at once with Refresh."""
+    loading = len(st.session_state.layer_snapshot) < 2
+
+    @st.fragment(run_every="3s" if loading else "60s")
+    def _poll() -> None:
+        ss = st.session_state
+        changed = False
+        for n in ("construction", "roadworks"):
+            layers.start(n)
+            res = layers.peek(n)
+            if res is None:
+                continue
+            if n not in ss.layer_snapshot:
+                changed = True  # first load: the full run takes it
+            elif res is not live_snapshot()[n] and res.fetched_at > live_snapshot()[n].fetched_at:
+                ss.live_snapshot[n] = res  # a newer load (ISO times in UTC compare as text)
+                changed = True
+        if changed:
+            st.rerun()
+
+    _poll()
 
 
 def _cons_style(feature: dict) -> dict:
@@ -568,13 +692,16 @@ def build_map(snap: dict, basemap: str = "Streets") -> folium.Map:
                          **({"class_name": css} if css else {})).add_to(m)
     FoldCredit().add_to(m)
     cons, rw = snap.get("construction"), snap.get("roadworks")
-    if cons is not None and cons.status == "ok":
+    def has_features(res) -> bool:  # folium refuses a tooltip on an empty layer
+        return res is not None and res.status == "ok" and res.data is not None and bool(res.data.geojson.get("features"))
+
+    if has_features(cons):
         folium.GeoJson(
             cons.data.geojson, name="Mapped construction (OpenStreetMap)", style_function=_cons_style,
             marker=folium.CircleMarker(radius=4, weight=1, color="#fff", fill=True, fill_color=RUST, fill_opacity=0.9),
             tooltip=folium.GeoJsonTooltip(fields=["label", "name"], labels=False),
         ).add_to(m)
-    if rw is not None and rw.status == "ok":
+    if has_features(rw):
         folium.GeoJson(
             rw.data.geojson, name="Road works and closures (TomTom)", style_function=_rw_style,
             marker=folium.CircleMarker(radius=5, weight=1.5, color="#fff", fill=True, fill_color=AMBER, fill_opacity=1),
@@ -653,6 +780,9 @@ def render_legend(snap: dict) -> None:
         unsafe_allow_html=True,
     )
     lines = []
+    newest = live_snapshot()
+    waiting = [n for n in ("construction", "roadworks")
+               if n in snap and n in newest and newest[n].fetched_at != snap[n].fetched_at]
     for name, title in (("construction", "Construction layer"), ("roadworks", "Road works layer")):
         res = snap.get(name)
         if res is None:
@@ -665,13 +795,19 @@ def render_legend(snap: dict) -> None:
             lines.append(f"{title}: off. {res.message}")
         else:
             lines.append(f"{title}: couldn't load. {res.message}")
+    if waiting:
+        lines.append("Newer data is in: the map takes it on your next click, or press Refresh.")
     c1, c2 = st.columns([3, 1.1], vertical_alignment="center")
     c1.markdown('<div class="hcl-layers">' + "<br>".join(esc(x) for x in lines) + "</div>", unsafe_allow_html=True)
     if len(snap) == 2 and c2.button("Refresh", icon=":material/refresh:", width="stretch",
                                     help="Load the city-wide construction and road works layers again."):
-        st.session_state.layer_snapshot = {}
-        for n in ("construction", "roadworks"):
-            layers.start(n, refresh_after_s=0)
+        if waiting:
+            st.session_state.layer_snapshot = live_snapshot()
+        else:
+            st.session_state.layer_snapshot = {}
+            st.session_state.live_snapshot = {}
+            for n in ("construction", "roadworks"):
+                layers.start(n, refresh_after_s=0)
         st.rerun()
 
 
@@ -769,7 +905,7 @@ def render_location(p, results, checks: live.Checks | None) -> None:
     checked = min((r.fetched_at for r in results.values() if r.fetched_at), default=None)
     if checks is not None:
         n_in = sum(1 for n in ALL_SOURCES if n in results)
-        progress = (f'<p class="hcl-addr hcl-live"><span class="hcl-dot"></span>Checking {len(ALL_SOURCES)} live sources: '
+        progress = (f'<p class="hcl-addr hcl-busy"><span class="hcl-dot"></span>Checking {len(ALL_SOURCES)} live sources: '
                     f"{n_in} in so far, {checks.seconds():.0f} s. Each part below fills in as its source answers.</p>")
     else:
         took = st.session_state.took.get(pkey(p))
@@ -807,6 +943,14 @@ def render_strip(results) -> None:
     for name, title in SOURCES:
         res = results.get(name)
         line, tone = tile_status(name, res)
+        if name == "rera" and tone != "found" and res is not None and res.status in ("ok", "empty"):
+            numbers = web_rera(results)
+            if numbers:
+                line, tone = f"{numbers[0][0]} on the web", "found"
+            elif results.get("plans") is None:
+                line, tone = "Checking the web…", "wait"
+            else:
+                line, tone = "None found", "none"
         fresh = FRESHNESS.get(name, "")
         tiles.append(f'<div class="hcl-tile" style="--tone:{tones[tone]}"><b>{esc(title)}</b>'
                      f"<span>{esc(line)}</span><i>{esc(fresh)}</i></div>")
@@ -934,7 +1078,7 @@ def foot(res: SourceResult | None) -> None:
 def status_note(res: SourceResult | None) -> bool:
     """Shows the message for anything other than a successful result. Returns True when there is data to show."""
     if res is None:
-        st.markdown('<div class="hcl-note hcl-live"><span class="hcl-dot"></span>Checking now: this fills in as soon '
+        st.markdown('<div class="hcl-note hcl-busy"><span class="hcl-dot"></span>Checking now: this fills in as soon '
                     "as the source answers.</div>", unsafe_allow_html=True)
         return False
     if res.status != "ok":
@@ -969,6 +1113,10 @@ def tab_roadworks(res) -> None:
                 + (f". {esc(', '.join(extra))}" if extra else "") + "</p></div>",
                 unsafe_allow_html=True,
             )
+            if i.coordinates:
+                mid_lon, mid_lat = i.coordinates[len(i.coordinates) // 2]
+                if config.in_hyderabad(mid_lat, mid_lon):
+                    show_on_map(mid_lat, mid_lon, f"rw_{i.id}")
     foot(res)
 
 
@@ -993,6 +1141,8 @@ def tab_osm(res) -> None:
                 f'<p class="muted">{esc(edited)}. <a href="{esc(s.url)}" target="_blank">Open {esc(s.id)}</a></p></div>',
                 unsafe_allow_html=True,
             )
+            if not s.inside:
+                show_on_map(s.lat, s.lon, f"site_{s.id}")
     foot(res)
 
 
@@ -1054,16 +1204,32 @@ def tab_satellite(p, res) -> None:
         foot(res)
         return
     d = res.data
-    c1, c2 = st.columns(2)
-    for col, scene, label in ((c1, d.earlier, "About a year ago"), (c2, d.latest, "Latest clear pass")):
-        with col:
-            if scene and scene.image:
-                cc = f", tile cloud {scene.cloud_cover:.0f}%" if scene.cloud_cover is not None else ""
-                st.image(with_crosshair(scene.image, d.image_box_m), caption=f"{label}: {ai.ist(scene.date)}{cc}",
-                         width="stretch")
-            else:
-                st.markdown(f'<div class="hcl-note">{label}: no clear picture in the search window.</div>',
-                            unsafe_allow_html=True)
+    both = d.earlier and d.latest and d.earlier.image and d.latest.image
+
+    def pictures() -> None:
+        c1, c2 = st.columns(2)
+        for col, scene, label in ((c1, d.earlier, "About a year ago"), (c2, d.latest, "Latest clear pass")):
+            with col:
+                if scene and scene.image:
+                    cc = f", tile cloud {scene.cloud_cover:.0f}%" if scene.cloud_cover is not None else ""
+                    st.image(with_crosshair(scene.image, d.image_box_m), caption=f"{label}: {ai.ist(scene.date)}{cc}",
+                             width="stretch")
+                else:
+                    st.markdown(f'<div class="hcl-note">{label}: no clear picture in the search window.</div>',
+                                unsafe_allow_html=True)
+
+    if both:
+        components.html(compare_html(with_crosshair(d.earlier.image, d.image_box_m),
+                                     with_crosshair(d.latest.image, d.image_box_m),
+                                     ai.ist(d.earlier.date, with_time=False), ai.ist(d.latest.date, with_time=False)),
+                        height=450)
+        st.caption(f"Drag across the picture to wipe between {ai.ist(d.earlier.date, with_time=False)} and "
+                   f"{ai.ist(d.latest.date, with_time=False)}. Sentinel-2, {d.image_box_m / 1000:g} km square, "
+                   "your spot at the crosshair.")
+        with st.expander("See the two pictures side by side"):
+            pictures()
+    else:
+        pictures()
     tone = {"change": RUST, "stable": TEAL, "insufficient": "#AAB3AE"}[d.reading.level]
     st.markdown(f'<div class="hcl-reading" style="--tone:{tone}"><b>{esc(d.reading.headline)}</b>'
                 f"<p>{esc(d.reading.detail)}</p></div>", unsafe_allow_html=True)
@@ -1103,8 +1269,39 @@ def tab_satellite(p, res) -> None:
     foot(res)
 
 
-def tab_rera(p, res) -> None:
-    if status_note(res):
+def web_rera(results) -> list[tuple[str, str, str]]:
+    """TG-RERA numbers named by the web pages that name the project at the spot."""
+    pl = results.get("plans")
+    if pl is None or pl.status != "ok" or pl.data is None:
+        return []
+    return project.rera_numbers(*((h.text or h.snippet, h.url, h.title) for h in pl.data.hits if h.matches))
+
+
+def tab_rera(p, results) -> None:
+    res, pl = results.get("rera"), results.get("plans")
+    numbers = web_rera(results)
+    st.markdown('<p class="hcl-sub2" style="margin-top:.3rem">Found on the live web</p>', unsafe_allow_html=True)
+    if pl is None:
+        status_note(None)
+    elif numbers:
+        for n, url, title in numbers[:6]:
+            st.markdown(f'<div class="hcl-item" style="--tone:{GREEN}"><h4>{esc(n)}</h4>'
+                        f'<p>Named on <a href="{esc(url)}" target="_blank">{esc(_domain(url))}</a>: {esc(title)}</p>'
+                        "</div>", unsafe_allow_html=True)
+        st.markdown(f'<p class="hcl-addr"><a href="{TG_RERA_SEARCH}" target="_blank">Open the TG-RERA project '
+                    "search</a> and enter the number to see the registered plans, promoter and completion date.</p>",
+                    unsafe_allow_html=True)
+    else:
+        name = pl.data.name if pl.data is not None else "this spot"
+        st.markdown(f'<div class="hcl-note">No TG-RERA registration number (P024…) appears on the pages found for '
+                    f"“{esc(name)}”.</div>", unsafe_allow_html=True)
+
+    st.markdown('<p class="hcl-sub2">Your RERA list</p>', unsafe_allow_html=True)
+    if res is not None and res.status in ("ok", "empty") and res.data is not None and res.data.total_in_list == 0:
+        st.markdown('<p class="hcl-addr">Optional: add projects you have checked on the TG-RERA portal to '
+                    "<code>data/rera_projects.csv</code>, and they show here and on every click within 1.5 km.</p>",
+                    unsafe_allow_html=True)
+    elif status_note(res):
         for r in res.data.projects:
             bits = [x for x in [r.promoter, r.project_type, r.locality] if x]
             meta_line = [f"RERA no. {r.rera_number}"]
@@ -1118,11 +1315,9 @@ def tab_rera(p, res) -> None:
                 f'<div class="hcl-item" style="--tone:{GREEN}"><h4>{esc(r.project_name)}, {esc(distance(r.distance_m))}</h4>'
                 f"<p>{esc(', '.join(bits))}</p><p>{esc('; '.join(meta_line))}</p>"
                 f'<p class="muted">{esc(checked)}.{link}</p></div>', unsafe_allow_html=True)
-    st.markdown(
-        f'<p class="hcl-addr">Add projects to <code>data/rera_projects.csv</code> from the '
-        f'<a href="https://rera.telangana.gov.in/" target="_blank">TG-RERA portal</a>. '
-        f"Coordinates of this spot for your list: <code>{p[0]:.5f}, {p[1]:.5f}</code></p>",
-        unsafe_allow_html=True)
+            show_on_map(r.lat, r.lon, f"rera_{r.rera_number}")
+    st.markdown(f'<p class="hcl-addr">Coordinates of this spot for your list: <code>{p[0]:.5f}, {p[1]:.5f}</code></p>',
+                unsafe_allow_html=True)
     foot(res)
 
 
@@ -1230,11 +1425,14 @@ def render_sheet_card() -> None:
             what = (f"{esc(name)}, with the buildings, roads, parking, entrances and gates mapped around it."
                     if name else "No building is mapped at your click, so this is drawn around it from the "
                     "buildings, roads, parking, entrances and gates mapped nearby.")
-            st.markdown(f'<p class="hcl-h" style="margin-bottom:.1rem">Site plan sheet</p><p class="hcl-addr">{what}</p>',
+            st.markdown(f'<p class="hcl-h" style="margin-bottom:.1rem">Site plan</p><p class="hcl-addr">{what}</p>',
                         unsafe_allow_html=True)
         with c2:
-            style = st.segmented_control("Sheet style", ["Satellite", "Blueprint"], default="Satellite",
+            style = st.segmented_control("Sheet style", ["Satellite", "Blueprint", "3D"], default="Satellite",
                                          key=f"sheet_{key}", label_visibility="collapsed") or "Satellite"
+        if style == "3D":
+            guard("The 3D view", render_3d, data, p)
+            return
         png, drawn = site_sheet(key, style, data, p[0], p[1])
         st.image(png, width="stretch")
         note = ("Drawn by this app from OpenStreetMap" + (" over Esri satellite imagery" if drawn == "satellite" else "")
@@ -1248,6 +1446,19 @@ def render_sheet_card() -> None:
         st.download_button(f"Download the site plan sheet ({kind})", data=png,
                            file_name=f"{slug}-site-plan-{drawn}.{ext}", mime=mime, icon=":material/download:",
                            key=f"sheet_dl_{key}_{drawn}")
+
+
+def render_3d(data, p) -> None:
+    deck = model3d.deck(data, p[0], p[1])
+    st.pydeck_chart(deck, height=520)
+    buildings, _roads = model3d.rows(data)
+    unmapped = sum(1 for b in buildings if b["how"].startswith("no height"))
+    st.caption(f"{len(buildings)} buildings from OpenStreetMap, raised to their mapped height or floors"
+               + (f"; {unmapped} {'has' if unmapped == 1 else 'have'} neither mapped, so "
+                  f"{'it stands' if unmapped == 1 else 'they stand'} 2 floors high" if unmapped else "")
+               + ". Green is the selected building, orange is under construction. Drag to move, right-drag or "
+               "Ctrl-drag to tilt and turn, scroll to zoom, hover for details. Basemap © CARTO, © OpenStreetMap "
+               "contributors.")
 
 
 def render_access_points(data) -> None:
@@ -1300,34 +1511,10 @@ def tab_building(p, results) -> None:
     if name is None and pl is not None and pl.data is not None:
         name = pl.data.name
 
-    st.markdown('<p class="hcl-sub2">Plans and documents found on the web</p>', unsafe_allow_html=True)
-    if status_note(pl):
-        d = pl.data
-        st.caption(f"Searched the web for “{d.name}” the moment you clicked: site and master plans, floor and building "
-                   "plans, approvals and construction, on any website.")
-        if d.images:
-            st.markdown('<p class="hcl-topic">Plan pictures found on the web</p>', unsafe_allow_html=True)
-            st.markdown('<div class="hcl-pics">' + "".join(
-                f'<a href="{esc(u)}" target="_blank" title="{esc(desc or u)}"><img src="{esc(u)}" alt="" '
-                'loading="lazy" referrerpolicy="no-referrer"></a>' for u, desc in d.images) + "</div>",
-                unsafe_allow_html=True)
-            st.caption("Each picture opens in full. They belong to the websites they came from.")
-        for topic in PLAN_TOPICS:
-            hits = [h for h in d.hits if h.topic == topic]
-            if not hits:
-                continue
-            st.markdown(f'<p class="hcl-topic">{esc(topic)}</p>', unsafe_allow_html=True)
-            for h in hits:
-                st.markdown(
-                    f'<div class="hcl-item" style="--tone:{KIND_TONE.get(h.kind, LINE)}">'
-                    f'<h4><a href="{esc(h.url)}" target="_blank">{esc(h.title)}</a></h4>'
-                    f'<p class="muted">{esc(h.domain)}, {esc(h.kind.lower())}</p>'
-                    + (f"<p>{esc(h.snippet)}</p>" if h.snippet else "") + "</div>",
-                    unsafe_allow_html=True,
-                )
-        if d.keyless:
-            st.caption("Searching without a key, which has a rate limit. A free TAVILY_API_KEY (no card) lifts it.")
-    foot(pl)
+    if pl is not None:
+        st.markdown('<div class="hcl-note" style="margin-top:1rem">The site plan pictures, documents and construction '
+                    "details found on the web for this spot are in the <b>Construction</b> tab.</div>",
+                    unsafe_allow_html=True)
 
     if name:
         st.markdown('<p class="hcl-sub2">Search the web yourself</p>', unsafe_allow_html=True)
@@ -1381,7 +1568,185 @@ def tab_siteplans(p, results) -> None:
     st.caption("The portal links are fixed reference links, not live data. The web search above is live.")
 
 
-def render_tabs(p, results, final: bool = True) -> None:
+LEVEL_TONE = {"here": RUST, "near": AMBER, "signs": "#D9730D", "none": GREEN, "checking": "#AAB3AE"}
+CONFIDENCE = {"high": ("Identified", GREEN), "medium": ("Likely match", "#B7791F"), "low": ("Not identified", "#7C8782")}
+TG_RERA_SEARCH = portals.SITE_PLAN_PORTALS[0][1]
+
+
+def render_verdict(results, final: bool) -> None:
+    v = project.verdict(results, still_loading=not final)
+    rows = "".join(f'<li><span class="hcl-tag">{esc(tag)}</span><span>{esc(text)}</span></li>' for tag, text in v.points)
+    st.markdown(f'<div class="hcl-verdict" style="--tone:{LEVEL_TONE.get(v.level, LINE)}"><h3>{esc(v.headline)}</h3>'
+                + (f"<ul>{rows}</ul>" if rows else "") + "</div>", unsafe_allow_html=True)
+
+
+def render_project_card(p, found: project.Project) -> None:
+    named = found.name and found.kind != "Area"
+    badge, tone = CONFIDENCE[found.confidence]
+    title = found.name if named else "No named project at this spot"
+    where = ", ".join(x for x in [found.kind if named else "", distance(found.distance_m) if found.distance_m else ""]
+                      if x)
+    facts = list(found.details)
+    if found.rera_number and not any(k == "RERA number" for k, _v in facts):
+        facts.insert(0, ("RERA number", found.rera_number))
+    dl = "".join(f"<dt>{esc(k)}</dt><dd>{esc(v)}</dd>" for k, v in facts)
+    links = []
+    if found.url:
+        links.append(f'<a href="{esc(found.url)}" target="_blank">Open in '
+                     f'{"TG-RERA" if found.source == "RERA" else "OpenStreetMap"}</a>')
+    if found.rera_number:
+        links.append(f'<a href="{TG_RERA_SEARCH}" target="_blank">Check {esc(found.rera_number)} on TG-RERA</a>')
+    if named:
+        links.append(f'<a href="https://www.google.com/search?q={portals._q(chr(34) + found.name + chr(34) + " Hyderabad")}"'
+                     ' target="_blank">Search Google</a>')
+    st.markdown(
+        f'<div class="hcl-project"><div class="hcl-project-head"><h3>{esc(title)}</h3>'
+        f'<span class="hcl-badge" style="--tone:{tone}">{esc(badge)}</span></div>'
+        + (f'<p class="hcl-addr">{esc(where)}</p>' if where else "")
+        + f"<p>{esc(found.how)}</p>"
+        + (f'<dl class="hcl-facts">{dl}</dl>' if dl else "")
+        + (f'<p class="hcl-addr">{" · ".join(links)}</p>' if links else "") + "</div>",
+        unsafe_allow_html=True,
+    )
+    if found.lat is not None and found.distance_m and found.distance_m > 25:
+        show_on_map(found.lat, found.lon, f"project_{found.osm_id or found.rera_number}", "Move the spot to it")
+
+
+def details_task(results) -> live.Task | None:
+    """The AI reading construction details off the pages that name the project (started once, in the background)."""
+    pl = results.get("plans")
+    llm = get_llm()
+    if pl is None or pl.status != "ok" or pl.data is None or llm is None:
+        return None
+    matched = [h for h in pl.data.hits if h.matches][:ai_details.MAX_PASSAGES]
+    if not matched:
+        return None
+    key = "details|" + llm.label + "|" + pl.data.name + "|" + "|".join(h.url for h in matched)
+    return live.start_task(key, ai_details.extract, llm, pl.data.name, pl.data.hits)
+
+
+def render_web_details(results) -> bool:
+    """Construction details the AI read off the pages that name the project. True while it is still reading."""
+    pl = results.get("plans")
+    llm = get_llm()
+    if pl is None or pl.status != "ok" or llm is None:
+        return False
+    d = pl.data
+    matched = [h for h in d.hits if h.matches]
+    st.markdown('<p class="hcl-sub2">Construction details from the web</p>', unsafe_allow_html=True)
+    if not matched:
+        st.markdown(f'<div class="hcl-note">None of the {len(d.hits)} pages the search found names “{esc(d.name)}”, '
+                    "so no details were read from them.</div>", unsafe_allow_html=True)
+        return False
+    task = details_task(results)
+    if task is None:
+        return False
+    if not task.done:
+        st.markdown(f'<div class="hcl-note hcl-busy"><span class="hcl-dot"></span>The AI is reading the '
+                    f"{min(len(matched), ai_details.MAX_PASSAGES)} pages that name “{esc(d.name)}”…</div>",
+                    unsafe_allow_html=True)
+        return True
+    if task.error:
+        st.markdown(f'<div class="hcl-note">The AI couldn\'t read the pages just now: {esc(task.error)}</div>',
+                    unsafe_allow_html=True)
+    elif not task.result:
+        st.markdown(f'<div class="hcl-note">The pages that name “{esc(d.name)}” state no details that could be '
+                    "checked against their text.</div>", unsafe_allow_html=True)
+    else:
+        rows = "".join(f"<tr><th>{esc(f.field)}</th><td>{esc(f.value)}</td>"
+                       f'<td><a href="{esc(f.url)}" target="_blank">{esc(f.domain)}</a></td></tr>' for f in task.result)
+        st.markdown(f'<div class="hcl-tablewrap"><table class="hcl-table hcl-kv"><tbody>{rows}</tbody></table></div>',
+                    unsafe_allow_html=True)
+        st.caption(f"Read by {llm.label.replace(' · ', ', ')} from the pages that name “{d.name}”. Each value was "
+                   "checked against its page's text and links to it. Websites can be out of date: confirm with the "
+                   "developer or on TG-RERA.")
+    return False
+
+
+def render_site_plans(results) -> None:
+    pl = results.get("plans")
+    name = pl.data.name if pl is not None and pl.data is not None else None
+    st.markdown(f'<p class="hcl-sub2">Site plan and documents{" for " + esc(name) if name else ""}</p>',
+                unsafe_allow_html=True)
+    if status_note(pl):
+        d = pl.data
+        matched = [h for h in d.hits if h.matches]
+        st.caption(f"Searched the web for “{d.name}” the moment you clicked"
+                   + (": site and master plans, floor plans, RERA records and construction progress." if d.building
+                      else ": site and master plans, floor and building plans, approvals and the developer.")
+                   + f" {len(matched)} of {len(d.hits)} pages name it.")
+        if d.images:
+            label = "Plan pictures found on the web" + (" (those naming the project first)" if d.matched_images else "")
+            st.markdown(f'<p class="hcl-topic">{label}</p>', unsafe_allow_html=True)
+            st.markdown('<div class="hcl-pics">' + "".join(
+                f'<a href="{esc(u)}" target="_blank" title="{esc(desc or u)}"><img src="{esc(u)}" alt="{esc(desc)}" '
+                'loading="lazy" referrerpolicy="no-referrer"></a>' for u, desc in d.images) + "</div>",
+                unsafe_allow_html=True)
+            st.caption("Each picture opens in full. They belong to the websites they came from, and a brochure plan "
+                       "is not the sanctioned plan.")
+        numbers = project.rera_numbers(*((h.text or h.snippet, h.url, h.title) for h in matched))
+        if numbers:
+            chips = "".join(f'<li><b>{esc(n)}</b> named on <a href="{esc(u)}" target="_blank">'
+                            f"{esc(_domain(u))}</a></li>" for n, u, _title in numbers[:4])
+            st.markdown(f'<div class="hcl-rera-web"><p class="hcl-topic">TG-RERA registration found on the web</p>'
+                        f'<ul class="hcl-plain">{chips}</ul><p class="hcl-addr"><a href="{TG_RERA_SEARCH}" '
+                        'target="_blank">Open the TG-RERA project search</a> to see the registered plans, then compare '
+                        "the number.</p></div>", unsafe_allow_html=True)
+
+        def items(hits) -> None:
+            for topic in PLAN_TOPICS:
+                group = [h for h in hits if h.topic == topic]
+                if not group:
+                    continue
+                st.markdown(f'<p class="hcl-topic">{esc(topic)}</p>', unsafe_allow_html=True)
+                for h in group:
+                    st.markdown(
+                        f'<div class="hcl-item" style="--tone:{KIND_TONE.get(h.kind, LINE)}">'
+                        f'<h4><a href="{esc(h.url)}" target="_blank">{esc(h.title)}</a></h4>'
+                        f'<p class="muted">{esc(h.domain)}, {esc(h.kind.lower())}</p>'
+                        + (f"<p>{esc(h.snippet)}</p>" if h.snippet else "") + "</div>",
+                        unsafe_allow_html=True,
+                    )
+
+        items(matched)
+        others = [h for h in d.hits if not h.matches]
+        if others:
+            with st.expander(f"{len(others)} more results that don't name “{d.name}” (may be about something else)"):
+                items(others)
+        if d.keyless:
+            st.caption("Searching without a key, which has a rate limit. A free TAVILY_API_KEY (no card) lifts it.")
+    foot(pl)
+
+
+def _domain(url: str) -> str:
+    from urllib.parse import urlparse
+
+    return (urlparse(url).hostname or url).removeprefix("www.")
+
+
+def tab_construction(p, results, final: bool) -> bool:
+    """What is being built here, how sure the app is, its site plan and the details the web gives.
+    Returns True while the AI is still reading pages (so the panel keeps refreshing)."""
+    guard("The construction verdict", render_verdict, results, final)
+    found = project.identify(results)
+    st.markdown('<p class="hcl-sub2">Project at this spot</p>', unsafe_allow_html=True)
+    if not all(k in results for k in ("osm", "building", "place")):
+        status_note(None)
+    else:
+        guard("The project card", render_project_card, p, found)
+    busy = guard("Construction details from the web", render_web_details, results, default=False)
+    guard("The site plan search", render_site_plans, results)
+    note = f"https://www.openstreetmap.org/note/new#map=19/{p[0]}/{p[1]}"
+    edit = f"https://www.openstreetmap.org/edit#map=19/{p[0]}/{p[1]}"
+    st.markdown(f'<p class="hcl-addr" style="margin-top:1.2rem">Something being built here that isn\'t on the map, '
+                f'or a name that is missing? <a href="{note}" target="_blank">Leave a note for OpenStreetMap mappers</a> '
+                f'or <a href="{edit}" target="_blank">map it yourself</a>. The official sanctioned plans are on the '
+                "portals in the Approvals tab.</p>", unsafe_allow_html=True)
+    return bool(busy)
+
+
+def render_tabs(p, results, final: bool = True) -> bool:
+    """The detail tabs. Returns True while a tab is still working in the background (the AI reading pages)."""
     def count(name):
         r = results.get(name)
         if not final or r is None or r.status != "ok" or not r.data:
@@ -1391,39 +1756,45 @@ def render_tabs(p, results, final: bool = True) -> None:
              "web": lambda d: len(d.hits), "plans": lambda d: len(d.hits)}.get(name)
         return f" ({n(r.data)})" if n else ""
 
-    tabs = st.tabs([f"Building & plans{count('plans')}", f"Road works{count('roadworks')}", f"Sites{count('osm')}",
-                    "Satellite", f"Approvals{count('web')}", f"RERA{count('rera')}", f"News{count('news')}"])
+    tabs = st.tabs(["Construction", "Building", f"Road works{count('roadworks')}", f"Sites{count('osm')}",
+                    "Satellite", f"Approvals{count('web')}", "RERA", f"News{count('news')}"])
     with tabs[0]:
-        tab_building(p, results)
+        busy = guard("The Construction tab", tab_construction, p, results, final, default=False)
     with tabs[1]:
-        tab_roadworks(results.get("roadworks"))
+        guard("The Building tab", tab_building, p, results)
     with tabs[2]:
-        tab_osm(results.get("osm"))
+        guard("The Road works tab", tab_roadworks, results.get("roadworks"))
     with tabs[3]:
-        tab_satellite(p, results.get("satellite"))
+        guard("The Sites tab", tab_osm, results.get("osm"))
     with tabs[4]:
-        tab_siteplans(p, results)
+        guard("The Satellite tab", tab_satellite, p, results.get("satellite"))
     with tabs[5]:
-        tab_rera(p, results.get("rera"))
+        guard("The Approvals tab", tab_siteplans, p, results)
     with tabs[6]:
-        tab_news(results.get("news"))
+        guard("The RERA tab", tab_rera, p, results)
+    with tabs[7]:
+        guard("The News tab", tab_news, results.get("news"))
+    return bool(busy)
 
 
 def panel_body(p, results, checks: live.Checks | None) -> bool:
     """The details for the spot, drawn from whatever has arrived. Returns True while anything is still coming."""
     with st.container(key="spot_head"):
-        render_location(p, results, checks)
-        render_strip(results)
+        guard("The location", render_location, p, results, checks)
+        guard("The source tiles", render_strip, results)
     st.write("")
-    writing = render_board(p, results, checks)
+    writing = guard("The AI brief", render_board, p, results, checks, default=False)
     st.write("")
     with st.container(key="detail_tabs"):
-        render_tabs(p, results, final=checks is None)
-    return checks is not None or writing
+        reading = render_tabs(p, results, final=checks is None)
+    return checks is not None or writing or reading
 
 
-def needs_refresh(p, checks: live.Checks | None) -> bool:
+def needs_refresh(p, checks: live.Checks | None, results: dict) -> bool:
     if checks is not None:
+        return True
+    task = details_task(results)
+    if task is not None and not task.done:
         return True
     if get_llm() is None:
         return False
@@ -1441,7 +1812,7 @@ def render_panel(snap: dict) -> None:
             render_intro(snap)
         return
     results, checks = spot_results(p)
-    refresh = 1.0 if needs_refresh(p, checks) else None
+    refresh = 1.0 if needs_refresh(p, checks, results) else None
 
     # The details are a fragment: while sources answer and the AI writes, it redraws itself every second
     # without touching the map; once everything is in, it stays still. The same fragment either way, so the
@@ -1519,20 +1890,23 @@ def footer() -> None:
 # ---------------------------------------------------------------- page
 load_secrets()
 init_state()
+if st.session_state.point and st.session_state.point != st.session_state.url_point:
+    # The address bar follows the spot, also when a button inside the details panel moved it.
+    st.query_params.update(lat=f"{st.session_state.point[0]:.5f}", lon=f"{st.session_state.point[1]:.5f}")
+    st.session_state.url_point = st.session_state.point
 st.markdown(CSS, unsafe_allow_html=True)
 snapshot = layer_snapshot()
-header(snapshot)
-render_pulse(snapshot)
+header(live_snapshot())
+guard("The city counts", render_pulse, live_snapshot())
 col_map, col_panel = st.columns([1.42, 1], gap="large")
 with col_map:
     with st.container(key="map_col"):
-        render_map(snapshot)
-        render_legend(snapshot)
+        guard("The map", render_map, snapshot)
+        guard("The map legend", render_legend, snapshot)
 with col_panel:
-    render_panel(snapshot)
+    render_panel(live_snapshot())
 with col_map:
-    render_sheet_card()  # after the panel, so a slow satellite picture never holds up the details
-footer()
-render_sidebar()
-if len(snapshot) < 2:
-    _poll_layers()  # last on the page, so its coming and going moves nothing above it
+    guard("The site plan", render_sheet_card)  # after the panel, so a slow satellite picture never holds it up
+guard("The footer", footer)
+guard("The sidebar", render_sidebar)
+poll_layers()  # last on the page, so it moves nothing above it

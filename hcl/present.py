@@ -15,7 +15,7 @@ FRESHNESS = {
     "roadworks": "Live, 1.5 km",
     "osm": "Minutes after edits, 500 m",
     "satellite": "New pass every ~5 days",
-    "rera": "Your list, 1.5 km",
+    "rera": "Web search + your list",
     "news": "Indexed within hours",
     "web": "Searched on click",
     "building": "OSM outline",
@@ -129,3 +129,46 @@ def with_crosshair(jpeg: bytes, box_m: int) -> bytes:
     out = io.BytesIO()
     im.save(out, "JPEG", quality=90)
     return out.getvalue()
+
+
+def compare_html(before: bytes, after: bytes, before_label: str, after_label: str) -> str:
+    """A before/after slider for two pictures of the same square: drag (or use the arrow keys) to wipe between them.
+    Self-contained HTML for an iframe; the pictures are embedded, so nothing is fetched."""
+    import base64
+    import html as h
+
+    b = base64.b64encode(before).decode()
+    a = base64.b64encode(after).decode()
+    return f"""<!doctype html><html><head><meta charset="utf-8"><style>
+html, body {{ margin: 0; font-family: 'IBM Plex Sans', system-ui, sans-serif; }}
+.cmp {{ position: relative; width: min(100%, 440px); aspect-ratio: 1 / 1; overflow: hidden; border-radius: 3px;
+  background: #e7ebe8; user-select: none; }}
+.cmp img {{ position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }}
+.cmp .before {{ clip-path: inset(0 50% 0 0); }}
+.cmp .line {{ position: absolute; top: 0; bottom: 0; left: 50%; width: 2px; background: #fff;
+  box-shadow: 0 0 0 1px rgba(0,0,0,.35); pointer-events: none; }}
+.cmp .knob {{ position: absolute; top: 50%; left: 50%; width: 30px; height: 30px; margin: -15px 0 0 -15px;
+  border-radius: 50%; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.45); pointer-events: none;
+  display: grid; place-items: center; font-size: 13px; color: #1E5E45; font-weight: 700; }}
+.cmp label {{ position: absolute; top: 8px; padding: 2px 7px; font-size: 12px; color: #fff;
+  background: rgba(16,24,20,.72); border-radius: 2px; pointer-events: none; }}
+.cmp .l {{ left: 8px; }} .cmp .r {{ right: 8px; }}
+.cmp input {{ position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: ew-resize; }}
+.cmp input:focus-visible ~ .knob {{ outline: 3px solid #E0A000; }}
+</style></head><body>
+<div class="cmp">
+  <img src="data:image/jpeg;base64,{a}" alt="{h.escape(after_label)}">
+  <img class="before" src="data:image/jpeg;base64,{b}" alt="{h.escape(before_label)}">
+  <div class="line"></div>
+  <label class="l">{h.escape(before_label)}</label><label class="r">{h.escape(after_label)}</label>
+  <input type="range" min="0" max="100" value="50" aria-label="Wipe between the earlier and the latest picture">
+  <div class="knob">&#x2194;</div>
+</div>
+<script>
+const r = document.querySelector('input'), before = document.querySelector('.before'),
+      line = document.querySelector('.line'), knob = document.querySelector('.knob');
+r.addEventListener('input', () => {{
+  before.style.clipPath = 'inset(0 ' + (100 - r.value) + '% 0 0)';
+  line.style.left = knob.style.left = r.value + '%';
+}});
+</script></body></html>"""

@@ -5,7 +5,7 @@ from __future__ import annotations
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from typing import Callable
 
-from hcl import config
+from hcl import config, project
 from hcl.http import now_iso
 from hcl.models import SourceResult
 from hcl.sources import building, meta, news, osm, place, plans, rera, roadworks, satellite, web
@@ -43,6 +43,17 @@ def plan_names(results: dict[str, SourceResult]) -> tuple[str | None, str | None
     pl = results.get("place")
     locality = pl.data.locality if pl is not None and pl.status == "ok" and pl.data else None
     return locality, None
+
+
+def plan_target(results: dict[str, SourceResult]) -> tuple[str | None, str | None, bool]:
+    """(name, building name, being built) for the plan search: the project identified at the spot."""
+    found = project.identify(results)
+    b = results.get("building")
+    bname = b.data.building.name if b is not None and b.data is not None and b.data.building else None
+    return found.name, bname if bname and bname != found.name else None, found.building
+
+
+PLANS_NEED = ("place", "building", "osm", "rera")  # the plan search names the project from these
 
 
 def _call(fn, *args, fresh: bool):
@@ -101,9 +112,9 @@ def fetch_all(
                     wf = ex.submit(_call, web.search, locality, area, fresh=fresh)
                     futures[wf] = "web"
                     pending.update({nf, wf})
-                if "plans" not in futures.values() and "place" in results and "building" in results:
-                    pname, bname = plan_names(results)
-                    pf = ex.submit(_call, plans.search, pname, bname, fresh=fresh)
+                if "plans" not in futures.values() and all(k in results for k in PLANS_NEED):
+                    pname, bname, being_built = plan_target(results)
+                    pf = ex.submit(_call, plans.search, pname, bname, being_built, fresh=fresh)
                     futures[pf] = "plans"
                     pending.add(pf)
     return results

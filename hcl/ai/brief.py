@@ -198,11 +198,17 @@ def build_facts(lat: float, lon: float, results: dict[str, SourceResult]) -> dic
         s = _source(pln)
         if pln.data:
             s["searched_for"] = f"site plans, building plans, approvals and construction of {pln.data.name}"
-            s["items"] = [{"title": h.title, "website": h.domain, "type": h.kind, "topic": h.topic}
-                          for h in pln.data.hits[:10]]
+            s["items"] = [{"title": h.title, "website": h.domain, "type": h.kind, "topic": h.topic,
+                           "names_the_project": h.matches} for h in pln.data.hits[:10]]
         sources.append(s)
 
-    return {"location": location, "sources": sources}
+    from hcl.project import identify  # late import: hcl.project imports the models this module also uses
+
+    found = identify(results)
+    project = {"name": found.name, "kind": found.kind, "being_built": found.building, "confidence": found.confidence,
+               "how_identified": found.how, "tag": "RERA" if found.source == "RERA" else "OSM",
+               "mapped_details": dict(found.details) or None, "rera_number": found.rera_number}
+    return {"location": location, "project_at_spot": project, "sources": sources}
 
 
 def _clean(obj):
@@ -229,6 +235,7 @@ Rules you must follow:
 5. Satellite readings are signals, not confirmation. News and Web headlines are matched by place name and may not be about this exact spot, and a headline about an approval is not the approved plan itself. Say so when you use them.
 6. Plain English, no hype, at most 170 words.
 7. If the JSON lists sources under "not_in_yet", they had not answered when you wrote: name them under Data gaps.
+8. "project_at_spot" is the app's own reading of what stands or is being built here, with its confidence and how it was identified. Name it in the headline when its confidence is high or medium, tagged with its "tag"; when it is low, say nothing at the spot has a name.
 
 Answer in exactly this Markdown layout:
 **Headline:** one sentence on what is happening at or near this spot.
@@ -345,7 +352,8 @@ def grounding_check(text: str, facts: dict) -> Grounding:
         if len(plain.replace(".", "")) < 2:
             continue  # single digits ("1 to 3", list numbering) are not worth checking
         g.numbers_checked += 1
-        if plain not in haystack:
+        # a whole number in the facts, so "45" is not found inside "17.4459" or "2045"
+        if not re.search(rf"(?<![\d.]){re.escape(plain)}(?![\d])", haystack):
             g.unmatched.append(m.group(0).rstrip(".,"))
     g.tags_used = sorted({t for t in TAGS if f"[{t}" in text or f", {t}]" in text})
     section = re.search(r"\*\*What the data shows\*\*(.*?)(?:\n\*\*|$)", text, re.S)

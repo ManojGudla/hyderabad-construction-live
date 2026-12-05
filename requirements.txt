@@ -1,11 +1,13 @@
+# Exact versions, tested together, so a new release elsewhere can't break the live app.
 streamlit==1.68.0
 streamlit-folium==0.28.1
 folium==1.0.0
-requests>=2.32
-altair>=5.5
-pandas>=2.2
-pillow>=10.4
-tzdata
+pydeck==0.9.3
+requests==2.34.2
+altair==6.3.0
+pandas==3.1.2
+pillow==13.0.0
+tzdata==2026.6
 google-genai==3.6.1
 openai==3.62.2
 anthropic==2.16.0

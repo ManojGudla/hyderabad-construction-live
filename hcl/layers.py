@@ -30,12 +30,17 @@ def start(name: str, refresh_after_s: int = 60) -> None:
             _jobs[name] = (_executor.submit(fn), time.time())
 
 
+_failed: dict[int, SourceResult] = {}  # one error result per failed job, so its time doesn't change on every look
+
+
 def peek(name: str) -> SourceResult | None:
-    """The finished result, or None while still loading."""
+    """The finished result, or None while still loading. The same object every time for the same load."""
     job = _jobs.get(name)
     if not job or not job[0].done():
         return None
     try:
         return job[0].result()
-    except Exception as e:
-        return SourceResult("error", LAYERS[name][1], now_iso(), message=f"Unexpected problem: {e.__class__.__name__}")
+    except Exception as e:  # noqa: BLE001
+        with _lock:
+            return _failed.setdefault(id(job[0]), SourceResult(
+                "error", LAYERS[name][1], now_iso(), message=f"Unexpected problem: {e.__class__.__name__}"))

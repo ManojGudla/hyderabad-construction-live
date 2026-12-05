@@ -4,7 +4,6 @@ from datetime import datetime, timedelta, timezone
 
 from hcl.ai.brief import build_facts, grounding_check, ist
 from hcl.geo import distance_to_line_m, haversine_m, point_in_ring
-from hcl.http import now_iso
 from hcl.models import IndexPoint, SourceResult
 from hcl.sources import meta
 from hcl.sources.news import news_query, parse_articles, parse_seen_date
@@ -170,9 +169,10 @@ def test_ist_formatting():
 
 
 def test_facts_and_grounding():
+    at = "2026-12-02T08:00:00Z"  # a fixed time: the facts carry it, and its minutes must not match by chance
     results = {
-        "osm": SourceResult("empty", meta.OSM, now_iso(), message="Nothing mapped."),
-        "rera": SourceResult("not_configured", meta.RERA, now_iso(), message="List empty"),
+        "osm": SourceResult("empty", meta.OSM, at, message="Nothing mapped."),
+        "rera": SourceResult("not_configured", meta.RERA, at, message="List empty"),
     }
     facts = build_facts(LAT, LON, results)
     tags = [s["tag"] for s in facts["sources"]]
@@ -215,3 +215,9 @@ def test_roadworks_clicks_reuse_one_city_request(monkeypatch):
     assert city[0].distance_m is None  # the cached city copy is never changed by a click
     assert b.status == "ok" and layer.data.feature_count == 2
     roadworks.city_feed.cache_clear()
+
+
+def test_grounding_matches_whole_numbers_only():
+    facts = {"location": {"lat": 17.44591, "lon": 78.3449}, "sources": [{"tag": "OSM", "items": [{"floors": 24}]}]}
+    g = grounding_check("**What the data shows**\n- 24 floors mapped [OSM]\n- 45 floors rising [OSM]", facts)
+    assert g.numbers_checked == 2 and g.unmatched == ["45"]

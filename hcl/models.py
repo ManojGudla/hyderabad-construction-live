@@ -217,6 +217,8 @@ class PlanHit:
     snippet: str
     kind: str  # "PDF", "Government", "Property portal", "News", "Other"
     topic: str  # which search found it
+    text: str = ""  # the longer extract the search returned, for reading details out of it
+    matches: bool = False  # the page names the project being searched for
 
 
 @dataclass
@@ -226,6 +228,8 @@ class PlanSearch:
     images: list[tuple[str, str]]  # (image url, page or description)
     queries: list[str]
     keyless: bool
+    building: bool = False  # searched as a project being built (site plan, RERA, construction progress)
+    matched_images: int = 0  # how many of the pictures name the project in their description or file name
 
 
 # ---------- RERA ----------
