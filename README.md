@@ -88,7 +88,7 @@ Click any building, for example a tower in an IT park, and you get:
 - the **access points** mapped around it (entrances and gates within 200 m), with their coordinates and distance
   from the building;
 - a live **web search** for the project's site plan, master plan, floor plans, brochures, approvals (RERA,
-  environmental clearance, HMDA) and construction progress, on any website, shown in the Construction tab (Tavily;
+  environmental clearance, HMDA) and construction progress, on any website, shown in the Details tab (Tavily;
   works without a key, a free `TAVILY_API_KEY` lifts the rate limit);
 - ready-made Google searches (plan PDFs, plan pictures, environmental clearance, TG-RERA, property portals);
 - one-click views of the same building in Google Earth 3D, Street View, Apple Maps, Bing aerial, Esri Wayback
@@ -165,29 +165,39 @@ section in the app shows when it was checked and, where the source says, how old
    <https://shapps.dataspace.copernicus.eu/dashboard/#/account/settings>, go to **User settings > OAuth clients >
    Create**, and copy the client ID and secret straight away (the secret is shown only once).
 4. **Contact email**: any email you read. OpenStreetMap's services ask every app to identify itself.
+5. **Tavily (optional)**: sign up at <https://app.tavily.com> for a free key (1,000 credits a month, no card). The
+   plans and documents search works without it, but keyless searches are rate-limited.
 
 ## 2. Run it on your laptop
 
 ```bash
+git clone https://github.com/ManojGudla/hyderabad-construction-live.git
+cd hyderabad-construction-live
 python -m venv .venv
 # Windows: .venv\Scripts\activate     Mac/Linux: source .venv/bin/activate
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
 copy .streamlit\secrets.toml.example .streamlit\secrets.toml     # Mac/Linux: cp ...
 # open .streamlit/secrets.toml and paste your keys
-streamlit run app.py
+python -m streamlit run app.py
 ```
 
 The app opens at <http://localhost:8501>. Without keys it still runs: OpenStreetMap, news and RERA work, and the
-other sections tell you which key is missing.
+other sections tell you which key is missing. Run `python -m pytest` for the automatic tests.
+
+Updates are pushed to GitHub, so start every session with `git pull`, then
+`python -m pip install -r requirements.txt` (a new version can add libraries). Git refuses to push your own
+changes until your copy has the newer ones.
 
 ## 3. Put it online for free (Streamlit Community Cloud)
 
-1. Create a new GitHub repository (for example `hyderabad-construction-live`) and upload these files.
-   **Do not upload `.streamlit/secrets.toml`** (it is already in `.gitignore`).
+1. The code is already in the GitHub repository `ManojGudla/hyderabad-construction-live`.
+   **Never upload `.streamlit/secrets.toml`** (it is in `.gitignore`; push with Git, not the website's upload).
 2. Go to <https://share.streamlit.io>, sign in with GitHub and click **Create app**.
 3. Choose the repository, branch `main` and main file `app.py`.
-4. Open **Advanced settings**, pick Python 3.12, and paste the contents of your `secrets.toml` into **Secrets**.
-5. Click **Deploy**. You get a link like `https://<name>.streamlit.app` to share with your manager.
+4. Open **Advanced settings**, pick Python 3.13 (3.12 also works), and paste the contents of your `secrets.toml`
+   into **Secrets**.
+5. Click **Deploy**. You get a link like `https://<name>.streamlit.app`. Each push to `main` updates the app; if it
+   shows an error after an update, reboot it from **Manage app**.
 
 A shared link can open a spot directly: the address bar updates to `?lat=…&lon=…` when you click.
 
@@ -213,7 +223,7 @@ Rows without a RERA number, name or coordinates inside Hyderabad are skipped. To
 keep it in a Google Sheet, share it as *Anyone with the link can view*, and set
 `RERA_CSV_URL = "https://docs.google.com/spreadsheets/d/<sheet id>/export?format=csv"` in the secrets.
 
-## 5. A three-minute demo
+## 5. A five-minute demo
 
 1. Open the app. Point out the city pulse numbers, the orange construction areas and the amber/red road works.
 2. Click a **yellow road works line** (or an orange area). The toast says "Opening road works on NH44", the map zooms
@@ -239,10 +249,12 @@ the app directly. Host it next to maNOWj GeoIntel on Vercel (nothing in the GeoI
 
 1. In Vercel, **Add New > Project**, import `ManojGudla/hyderabad-construction-live`, set **Root Directory** to
    `docs`, Framework Preset **Other**, and **Deploy**.
-2. In that new project, **Settings > Domains > Add** `hyderabad.manowj.com`. If manowj.com's DNS is managed by
-   Vercel, the record is added for you; otherwise add the CNAME record Vercel shows (name `hyderabad`) where the
-   domain's DNS is managed.
-3. Check that `APP` at the top of the script in `docs/index.html` is your app's address on Streamlit Cloud.
+2. In that new project, **Settings > Domains > Add Existing** `hyderabad.manowj.com`. If manowj.com's DNS is
+   managed by Vercel, the record is added for you; otherwise add the CNAME record Vercel shows (name `hyderabad`,
+   a value unique to the project) where the domain's DNS is managed, plus the `_vercel` TXT record if Vercel asks
+   to verify the domain. Wait for **Valid Configuration**.
+3. Check that `APP` at the top of the script in `docs/index.html` is your app's address on Streamlit Cloud (the
+   address also appears in the page's two fallback links).
 
 GitHub Pages works too: **Settings > Pages > Deploy from a branch > main, /docs** (the `CNAME` file is already
 there), and a CNAME record `hyderabad` pointing to `manojgudla.github.io`. Inside the app, **Share** links use
