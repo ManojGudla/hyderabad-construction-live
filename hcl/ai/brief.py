@@ -22,7 +22,7 @@ from hcl.ai.llm import LLM
 from hcl.models import SourceResult
 
 IST = ZoneInfo(config.TIMEZONE)
-TAGS = ("TomTom", "OSM", "Sentinel-2", "RERA", "News", "Web")
+TAGS = ("TomTom", "OSM", "Sentinel-2", "RERA", "News", "Web", "Esri")
 TAG_RE = re.compile(r"\[(?:%s)(?:\s*,\s*(?:%s))*\]" % ("|".join(map(re.escape, TAGS)), "|".join(map(re.escape, TAGS))))
 
 
@@ -138,10 +138,15 @@ def build_facts(lat: float, lon: float, results: dict[str, SourceResult]) -> dic
     if news:
         s = _source(news)
         if news.data:
-            s["matched_place_name"] = news.data.place
-            s["period"] = "last 12 weeks"
+            if news.data.specific:
+                s["searched_for"] = news.data.place
+                s["period"] = "last 6 months"
+            else:
+                s["matched_place_name"] = news.data.place
+                s["period"] = "last 12 weeks"
             s["items"] = [
-                {"title": a.title, "outlet": a.domain, "date": ist(a.seen_at, with_time=False)}
+                {"title": a.title, "outlet": a.domain, "date": ist(a.seen_at, with_time=False),
+                 **({"names_the_construction": a.matches} if news.data.specific else {})}
                 for a in news.data.articles[:8]
             ]
         sources.append(s)
@@ -150,11 +155,16 @@ def build_facts(lat: float, lon: float, results: dict[str, SourceResult]) -> dic
     if web:
         s = _source(web)
         if web.data:
-            names = web.data.place + (f" and {web.data.area}" if web.data.area else "")
-            s["searched_for"] = f"stories about approvals, site plans, construction and public works naming {names}"
-            s["period"] = "any time (nothing recent was found)" if web.data.widened else "last 3 to 6 months"
+            if web.data.specific:
+                s["searched_for"] = f"news about {web.data.label or web.data.place}"
+                s["period"] = "any time (nothing recent named it)" if web.data.widened else "last 4 to 12 months"
+            else:
+                names = web.data.place + (f" and {web.data.area}" if web.data.area else "")
+                s["searched_for"] = f"stories about approvals, site plans, construction and public works naming {names}"
+                s["period"] = "any time (nothing recent was found)" if web.data.widened else "last 3 to 6 months"
             s["items"] = [
-                {"headline": h.title, "publisher": h.source, "date": ist(h.published, with_time=False), "topic": h.topic}
+                {"headline": h.title, "publisher": h.source, "date": ist(h.published, with_time=False), "topic": h.topic,
+                 **({"names_the_construction": h.matches} if web.data.specific else {})}
                 for h in web.data.hits[:8]
             ]
         sources.append(s)
@@ -197,7 +207,9 @@ def build_facts(lat: float, lon: float, results: dict[str, SourceResult]) -> dic
     if pln:
         s = _source(pln)
         if pln.data:
-            s["searched_for"] = f"site plans, building plans, approvals and construction of {pln.data.name}"
+            s["searched_for"] = (f"the project, agency, progress and traffic changes of {pln.data.label or pln.data.name}"
+                                 if pln.data.kind in ("road", "rail") else
+                                 f"site plans, building plans, approvals and construction of {pln.data.name}")
             s["items"] = [{"title": h.title, "website": h.domain, "type": h.kind, "topic": h.topic,
                            "names_the_project": h.matches} for h in pln.data.hits[:10]]
         sources.append(s)
@@ -206,7 +218,7 @@ def build_facts(lat: float, lon: float, results: dict[str, SourceResult]) -> dic
 
     found = identify(results)
     project = {"name": found.name, "kind": found.kind, "being_built": found.building, "confidence": found.confidence,
-               "how_identified": found.how, "tag": "RERA" if found.source == "RERA" else "OSM",
+               "how_identified": found.how, "tag": found.source if found.source in ("RERA", "TomTom") else "OSM",
                "mapped_details": dict(found.details) or None, "rera_number": found.rera_number}
     return {"location": location, "project_at_spot": project, "sources": sources}
 
@@ -262,6 +274,52 @@ Rules:
 - Do not name buildings, companies or projects, and do not guess what is being built.
 - Clouds, haze or different light can look like change: mention them if present.
 - At most 110 words. Start with a one-line verdict: "Visible change", "No clear change" or "Can't tell"."""
+
+
+ANALYSIS_SYSTEM = """You are a senior GIS and construction analyst. From the facts JSON for one map location in Hyderabad, India, write a thorough site intelligence note for a mapping team lead.
+
+Rules you must follow:
+1. Use ONLY the facts in the JSON. No outside knowledge, assumptions, estimates or numbers that are not in the JSON.
+2. End every bullet with the tag of its source in square brackets, exactly as the JSON "tag" field: [TomTom], [OSM], [Sentinel-2], [RERA], [News] or [Web]. Facts read off web pages carry [Web]. The aerial photo reading carries [Esri].
+3. Copy distances, dates and counts exactly as they appear in the JSON.
+4. Keep what the data shows apart from what it suggests. Mark an inference with "suggests" or "may", and give its reason.
+5. An empty or failed source is a gap, never proof that nothing is there. Headlines are not approved plans.
+6. Plain English, no hype, at most 320 words.
+
+Answer in exactly this Markdown layout:
+**What is being built**
+- 1 to 3 bullets
+
+**Stage and timeline**
+- 1 to 3 bullets (dates only as the JSON gives them)
+
+**Approvals and paperwork**
+- 1 to 3 bullets (say plainly when none is in the data)
+
+**Effect on the area**
+- 1 to 3 bullets (traffic, closures, ground change)
+
+**Confidence and conflicts**
+- 1 to 3 bullets: where sources agree, disagree, or are missing
+
+**What to check on site**
+- 2 to 4 bullets for a field surveyor"""
+
+
+def write_analysis(llm: LLM, facts: dict) -> str:
+    """The thorough note, written by the thorough model tier from the same facts as the brief (plus any web details
+    and the aerial photo reading). Remembered for an hour per facts and model."""
+    fj = facts_json(facts)
+    key = _hash("analysis", llm.provider, llm.tier, fj)
+    hit = _remembered(key)
+    if hit:
+        return hit
+    # The thorough models think at length, and their thinking counts against the output limit: so a high one.
+    text = llm.generate(ANALYSIS_SYSTEM, f"Facts (JSON):\n```json\n{fj}\n```\nWrite the site intelligence note.",
+                        max_tokens=24000).strip()
+    if text:
+        _remember(key, text)
+    return text
 
 
 def _hash(*parts: str) -> str:
@@ -343,8 +401,9 @@ class Grounding:
     untagged_points: int = 0
 
 
-def grounding_check(text: str, facts: dict) -> Grounding:
-    """Every multi-digit number in the AI text must appear in the facts; every data bullet must carry a source tag."""
+def grounding_check(text: str, facts: dict, every_section: bool = False) -> Grounding:
+    """Every multi-digit number in the AI text must appear in the facts; every data bullet must carry a source tag
+    (in the brief, the bullets under "What the data shows"; with every_section, every bullet but the site checks)."""
     haystack = facts_json(facts).replace(",", "")
     g = Grounding()
     for m in NUM_RE.finditer(text):
@@ -356,6 +415,11 @@ def grounding_check(text: str, facts: dict) -> Grounding:
         if not re.search(rf"(?<![\d.]){re.escape(plain)}(?![\d])", haystack):
             g.unmatched.append(m.group(0).rstrip(".,"))
     g.tags_used = sorted({t for t in TAGS if f"[{t}" in text or f", {t}]" in text})
+    if every_section:
+        body = re.split(r"\*\*What to check on site\*\*", text)[0]
+        bullets = [ln for ln in body.splitlines() if ln.strip().startswith(("-", "*", "•")) and not ln.strip().startswith("**")]
+        g.untagged_points = sum(1 for b in bullets if not TAG_RE.search(b))
+        return g
     section = re.search(r"\*\*What the data shows\*\*(.*?)(?:\n\*\*|$)", text, re.S)
     if section:
         bullets = [ln for ln in section.group(1).splitlines() if ln.strip().startswith(("-", "*", "•"))]

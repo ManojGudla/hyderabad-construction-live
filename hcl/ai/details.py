@@ -16,23 +16,39 @@ import threading
 import time
 from dataclasses import dataclass
 
-from hcl.ai.llm import LLM
+from hcl.ai.llm import LLM, generate_json
 from hcl.models import PlanHit
 
 FIELDS = ["Developer", "Project type", "Land area", "Towers", "Floors", "Units", "Configurations", "Unit sizes",
           "Status", "Launch", "Possession", "RERA number", "Approvals", "Architect", "Contractor"]
+ROAD_FIELDS = ["Project", "Agency", "Length", "Lanes", "Cost", "Contractor", "Started", "Completion", "Status",
+               "Funding", "Approvals"]  # road works and metro lines
 MAX_PASSAGES = 8
 
-SYSTEM = f"""You read web search passages about one construction project in Hyderabad, India, and list facts about it.
+SYSTEM_TEMPLATE = """You read web search passages about one construction {what} in Hyderabad, India, and list facts about it.
 
 Rules:
 1. Use ONLY the passages. Never add knowledge of your own.
-2. Only facts about the named project, not about other projects on the same page.
+2. Only facts about the named {what}, not about other projects on the same page.
 3. Copy numbers, dates and names exactly as the passage writes them.
-4. One fact per field, at most. Fields: {", ".join(FIELDS)}.
+4. One fact per field, at most. Fields: {fields}.
 5. Each fact names the passage it came from by its number.
-6. Answer with JSON only, in this shape: {{"facts": [{{"field": "Towers", "value": "6", "passage": 2}}]}}
-7. If the passages say nothing about the project, answer {{"facts": []}}."""
+6. Answer with JSON only, in this shape: {{"facts": [{{"field": "{example}", "value": "{example_value}", "passage": 2}}]}}
+7. If the passages say nothing about the {what}, answer {{"facts": []}}."""
+
+
+def fields_for(kind: str | None) -> list[str]:
+    return ROAD_FIELDS if kind in ("road", "rail") else FIELDS
+
+
+def system_for(kind: str | None) -> str:
+    road = kind in ("road", "rail")
+    return SYSTEM_TEMPLATE.format(what="work (road works, a flyover, a road widening or a metro line)" if road else
+                                  "project", fields=", ".join(fields_for(kind)),
+                                  example="Agency" if road else "Towers", example_value="GHMC" if road else "6")
+
+
+SYSTEM = system_for("project")
 
 
 @dataclass
@@ -87,8 +103,9 @@ def supported(value: str, passage: str) -> bool:
     return found >= max(1, math.ceil(0.75 * len(words)))
 
 
-def read_facts(answer: str, hits: list[PlanHit]) -> list[Fact]:
+def read_facts(answer: str, hits: list[PlanHit], kind: str | None = None) -> list[Fact]:
     """The model's facts that its own cited passage supports, one per field, in the fixed field order."""
+    fields = fields_for(kind)
     passages = _passages(hits)
     found: dict[str, Fact] = {}
     for item in _json(answer).get("facts") or []:
@@ -100,29 +117,29 @@ def read_facts(answer: str, hits: list[PlanHit]) -> list[Fact]:
             n = int(item.get("passage"))
         except (TypeError, ValueError):
             continue
-        canonical = next((f for f in FIELDS if f.lower() == field_name.lower()), None)
+        canonical = next((f for f in fields if f.lower() == field_name.lower()), None)
         if not canonical or not value or canonical in found or not 1 <= n <= len(passages):
             continue
         h = passages[n - 1]
         if supported(value, f"{h.title} {h.text or h.snippet}"):
             found[canonical] = Fact(canonical, value, h.url, h.domain)
-    return [found[f] for f in FIELDS if f in found]
+    return [found[f] for f in fields if f in found]
 
 
 _read: dict[str, tuple[float, list[Fact]]] = {}
 _lock = threading.Lock()
 
 
-def extract(llm: LLM, name: str, hits: list[PlanHit]) -> list[Fact]:
+def extract(llm: LLM, name: str, hits: list[PlanHit], kind: str | None = None) -> list[Fact]:
     """Facts about the project from the pages that name it. Remembered for a day per project and set of pages."""
     if not _passages(hits):
         return []
-    key = "\x1f".join([llm.provider, name, *(h.url for h in _passages(hits))])
+    key = "\x1f".join([llm.provider, name, kind or "", *(h.url for h in _passages(hits))])
     with _lock:
         hit = _read.get(key)
     if hit and hit[0] > time.time():
         return hit[1]
-    facts = read_facts(llm.generate(SYSTEM, prompt(name, hits), max_tokens=1500), hits)
+    facts = read_facts(generate_json(llm, system_for(kind), prompt(name, hits), max_tokens=3000), hits, kind)
     with _lock:
         _read[key] = (time.time() + 24 * 3600, facts)
         if len(_read) > 200:

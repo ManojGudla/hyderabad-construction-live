@@ -11,3 +11,6 @@ tzdata==2026.6
 google-genai==3.6.1
 openai==3.62.2
 anthropic==2.16.0
+h3==4.5.1
+fpdf2==2.9.0
+fonttools==4.69.1

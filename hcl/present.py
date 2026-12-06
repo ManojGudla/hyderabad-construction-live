@@ -17,7 +17,7 @@ FRESHNESS = {
     "satellite": "New pass every ~5 days",
     "rera": "Web search + your list",
     "news": "Indexed within hours",
-    "web": "Searched on click",
+    "web": "News search on click",
     "building": "OSM outline",
     "plans": "Web search on click",
 }
@@ -79,10 +79,17 @@ def tile_status(name: str, res: SourceResult | None) -> tuple[str, str]:
         return ("List is empty" if d and d.total_in_list == 0 else "None nearby"), "none"
     if name == "news":
         n = len(d.articles) if d else 0
-        return (f"{n} stories" if n else "No stories"), ("found" if n else "none")
+        about = sum(1 for a in d.articles if a.matches) if d and d.specific else None
+        if about is not None and n:
+            return (f"{about} about it" if about else f"{n} {'story' if n == 1 else 'stories'}, none about it"), \
+                ("found" if about else "none")
+        return (f"{n} {'story' if n == 1 else 'stories'}" if n else "No stories"), ("found" if n else "none")
     if name == "web":
         n = len(d.hits) if d else 0
-        return (f"{n} results" if n else "No results"), ("found" if n else "none")
+        about = sum(1 for h in d.hits if h.matches) if d and d.specific else None
+        if about is not None and n:
+            return (f"{about} about it" if about else f"{n} found, none about it"), ("found" if about else "none")
+        return (f"{n} {'result' if n == 1 else 'results'}" if n else "No results"), ("found" if n else "none")
     if name == "building":
         if d and d.building:
             label = d.building.name or (f"In {d.complex.name}" if d.complex and d.complex.name else "Unnamed building")
@@ -92,7 +99,10 @@ def tile_status(name: str, res: SourceResult | None) -> tuple[str, str]:
         return "None mapped", "none"
     if name == "plans":
         n = len(d.hits) if d else 0
-        return (f"{n} links" if n else "No links"), ("found" if n else "none")
+        if d is not None and d.kind == "area":
+            return "Nothing named here", "none"
+        about = sum(1 for h in d.hits if h.matches) if d else 0
+        return (f"{about} of {n} about it" if n else "No links"), ("found" if about else "none")
     return res.status, "none"
 
 

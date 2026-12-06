@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from typing import Callable
 
@@ -18,7 +19,7 @@ STEPS = {
     "rera": (rera.spot, meta.RERA),
 }
 
-LATE_META = {"news": meta.NEWS, "web": meta.WEB, "plans": meta.PLANS}  # sources that start once the place name is known
+LATE_META = {"news": meta.NEWS, "web": meta.WEB, "plans": meta.PLANS}  # searches that start once the construction is known
 
 
 def _building_fallback(results: dict[str, SourceResult], lat: float, lon: float) -> None:
@@ -53,7 +54,26 @@ def plan_target(results: dict[str, SourceResult]) -> tuple[str | None, str | Non
     return found.name, bname if bname and bname != found.name else None, found.building
 
 
-PLANS_NEED = ("place", "building", "osm", "rera")  # the plan search names the project from these
+SEARCH_NEED = ("place", "building", "osm", "rera", "roadworks")  # the searches name the construction from these
+SEARCH_WAIT_S = 9.0  # if one of those is slow, the searches start anyway this long after the click
+
+
+def start_searches(ex, futures: dict, results: dict[str, SourceResult], fresh: bool) -> list:
+    """News, the web search and the plan search, all aimed at the construction identified at the click."""
+    t = project.target(results)
+    found = project.identify(results)
+    b = results.get("building")
+    bname = b.data.building.name if b is not None and b.data is not None and b.data.building else None
+    bname = bname if bname and bname != found.name else None
+    jobs = [
+        (ex.submit(_call, news.for_target, t, fresh=fresh), "news"),
+        (ex.submit(_call, web.search_target, t, fresh=fresh), "web"),
+        (ex.submit(_call, plans.search, t.name if t.kind in ("road", "rail") else found.name, bname,
+                   found.building, t.kind, t.label, t, fresh=fresh), "plans"),
+    ]
+    for f, name in jobs:
+        futures[f] = name
+    return [f for f, _n in jobs]
 
 
 def _call(fn, *args, fresh: bool):
@@ -76,6 +96,7 @@ def fetch_all(
         return out
 
     results: dict[str, SourceResult] = {}
+    started = time.time()
     with ThreadPoolExecutor(max_workers=9) as ex:
         # Satellite passes come every few days, so "check again" does not re-run that slow request.
         futures = {
@@ -83,8 +104,9 @@ def fetch_all(
             for name, (fn, _m) in STEPS.items()
         }
         pending = set(futures)
+        searching = False
         while pending:
-            done, pending = wait(pending, return_when=FIRST_COMPLETED)
+            done, pending = wait(pending, timeout=0.5, return_when=FIRST_COMPLETED)
             for f in done:
                 name = futures[f]
                 try:
@@ -103,18 +125,8 @@ def fetch_all(
                 if on_done:
                     on_done(name, res)
                 _building_fallback(results, lat, lon)
-                if name == "place":
-                    ok = res.status == "ok" and res.data
-                    locality = res.data.locality if ok else None
-                    area = res.data.area if ok else None
-                    nf = ex.submit(_call, news.for_place, locality, fresh=fresh)
-                    futures[nf] = "news"
-                    wf = ex.submit(_call, web.search, locality, area, fresh=fresh)
-                    futures[wf] = "web"
-                    pending.update({nf, wf})
-                if "plans" not in futures.values() and all(k in results for k in PLANS_NEED):
-                    pname, bname, being_built = plan_target(results)
-                    pf = ex.submit(_call, plans.search, pname, bname, being_built, fresh=fresh)
-                    futures[pf] = "plans"
-                    pending.add(pf)
+            if not searching and "place" in results and (
+                    all(k in results for k in SEARCH_NEED) or time.time() - started >= SEARCH_WAIT_S):
+                searching = True
+                pending.update(start_searches(ex, futures, results, fresh))
     return results

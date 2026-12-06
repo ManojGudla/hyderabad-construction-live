@@ -84,6 +84,7 @@ def normalise(raw: dict, api: str) -> RoadIncident | None:
         if d and d not in descriptions:
             descriptions.append(d)
     tv = p.get("timeValidity")
+    reports = p.get("numberOfReports")
     return RoadIncident(
         id=_str(p.get("id")) or f"{coords[0][0]:.5f},{coords[0][1]:.5f}",
         category=cat,
@@ -101,6 +102,8 @@ def normalise(raw: dict, api: str) -> RoadIncident | None:
         probability=_str(p.get("probabilityOfOccurrence")),
         last_report_time=_str(p.get("lastReportTime")),
         coordinates=coords,
+        reports=reports if isinstance(reports, int) and not isinstance(reports, bool) else None,
+        raw={k: v for k, v in p.items() if v not in (None, "", [])},
     )
 
 
@@ -195,6 +198,21 @@ def spot(lat: float, lon: float) -> SourceResult:
     return SourceResult("ok", meta.ROADWORKS, feed.fetched_at, data=data, seconds=feed.seconds)
 
 
+def row(i: RoadIncident) -> dict:
+    """One incident as a row of the city-wide list, every field TomTom gives in plain words."""
+    mid_lon, mid_lat = i.coordinates[len(i.coordinates) // 2]
+    return {
+        "id": i.id, "category": i.category, "Type": i.category_label, "Description": i.description,
+        "Road": ", ".join(i.roads), "From": i.from_ or "", "To": i.to or "",
+        "State": "Active now" if i.time_validity != "future" else "Planned",
+        "Starts": i.start_time or "", "Ends": i.end_time or "",
+        "Length (m)": round(i.length_m) if i.length_m is not None else None,
+        "Delay (min)": round(i.delay_s / 60, 1) if i.delay_s is not None else None,
+        "Delay level": i.magnitude or "", "Reports": i.reports, "Last report": i.last_report_time or "",
+        "Likelihood": i.probability or "", "lat": round(mid_lat, 6), "lon": round(mid_lon, 6),
+    }
+
+
 def city_layer() -> SourceResult:
     feed = city_feed()
     if feed.status not in ("ok", "empty"):
@@ -212,5 +230,14 @@ def city_layer() -> SourceResult:
     ]
     return SourceResult(feed.status, meta.ROADWORKS, feed.fetched_at,
                         data=Layer(feature_count=len(features),
-                                   geojson={"type": "FeatureCollection", "features": features}),
+                                   geojson={"type": "FeatureCollection", "features": features},
+                                   rows=[row(i) for i in feed.data.incidents]),
                         seconds=feed.seconds)
+
+
+def find(incident_id: str) -> RoadIncident | None:
+    """One incident from the city feed by its TomTom id (no extra request)."""
+    feed = city_feed()
+    if feed.status != "ok" or feed.data is None:
+        return None
+    return next((i for i in feed.data.incidents if i.id == incident_id), None)

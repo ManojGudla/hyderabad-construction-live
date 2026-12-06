@@ -63,6 +63,9 @@ class OsmSite:
     lon: float
     last_edited: str | None
     url: str
+    tags: dict = field(default_factory=dict)  # every tag the mappers added, for the "every detail" view
+    coords: list[tuple[float, float]] = field(default_factory=list)  # (lon, lat) outline or line, for the map
+    version: int | None = None  # how many times it has been edited in OpenStreetMap
 
 
 @dataclass
@@ -99,6 +102,8 @@ class RoadIncident:
     last_report_time: str | None
     coordinates: list[tuple[float, float]]  # (lon, lat)
     distance_m: int | None = None
+    reports: int | None = None  # how many reports TomTom has for it
+    raw: dict = field(default_factory=dict)  # every property TomTom sent, for the "every detail" view
 
 
 @dataclass
@@ -149,13 +154,15 @@ class Article:
     url: str
     domain: str
     seen_at: str | None
+    matches: bool = False  # the headline names the construction that was searched for
 
 
 @dataclass
 class News:
-    place: str
+    place: str  # what was searched for, in plain words
     query: str
     articles: list[Article]
+    specific: bool = False  # True when it searched for one construction, False when only for the area
 
 
 # ---------- Live web search (site plans, approvals, construction) ----------
@@ -166,6 +173,7 @@ class WebHit:
     url: str
     published: str | None  # ISO time in UTC, or None when the feed gave no date
     topic: str  # which search found it: "Approvals and plans", "Construction", ...
+    matches: bool = False  # the headline names the construction that was searched for
 
 
 @dataclass
@@ -175,6 +183,8 @@ class WebSearch:
     hits: list[WebHit]
     searches: list[tuple[str, str]]  # (topic, query) exactly as sent
     widened: bool = False  # True when nothing recent was found and the time limit was dropped
+    specific: bool = False  # True when it searched for one construction, False when only for the area
+    label: str | None = None  # what was searched for, in plain words
 
 
 # ---------- Building at the clicked point ----------
@@ -230,6 +240,8 @@ class PlanSearch:
     keyless: bool
     building: bool = False  # searched as a project being built (site plan, RERA, construction progress)
     matched_images: int = 0  # how many of the pictures name the project in their description or file name
+    kind: str = "project"  # "project", "building", "road", "rail" or "area"
+    label: str | None = None  # what was searched for, in plain words
 
 
 # ---------- RERA ----------
@@ -263,3 +275,4 @@ class Rera:
 class Layer:
     feature_count: int
     geojson: dict = field(default_factory=dict)
+    rows: list[dict] = field(default_factory=list)  # one row per item with every field, for the city-wide list

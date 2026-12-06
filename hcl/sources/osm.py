@@ -195,12 +195,15 @@ def parse_spot(body: dict, lat: float, lon: float, radius_m: int) -> tuple[OsmSp
         distance, inside = math.inf, False
         ref = (el.get("lat"), el.get("lon")) if el.get("type") == "node" else (None, None)
 
+        shape: list[tuple[float, float]] = []
         if el.get("type") == "node" and el.get("lat") is not None:
             distance = haversine_m(lat, lon, el["lat"], el["lon"])
+            shape = [(el["lon"], el["lat"])]
         else:
             lines = [_coords(el.get("geometry"))] if el.get("type") == "way" else [
                 _coords(m.get("geometry")) for m in el.get("members", [])
             ]
+            shape = max(lines, key=len, default=[])
             for line in lines:
                 if not line:
                     continue
@@ -232,6 +235,9 @@ def parse_spot(body: dict, lat: float, lon: float, radius_m: int) -> tuple[OsmSp
                 lon=ref[1],
                 last_edited=el.get("timestamp"),
                 url=f"https://www.openstreetmap.org/{el['type']}/{el['id']}",
+                tags=dict(tags),
+                coords=[(round(x, 6), round(y, 6)) for x, y in shape],
+                version=el.get("version") if isinstance(el.get("version"), int) else None,
             )
         )
 
@@ -242,13 +248,58 @@ def parse_spot(body: dict, lat: float, lon: float, radius_m: int) -> tuple[OsmSp
     return OsmSpot(sites=sites, admin_areas=areas, radius_m=radius_m, ghmc_split_note=split_note), osm_base
 
 
+ROW_KEYS = [  # (tag, column) for the city-wide list; every other tag goes into the "All tags" column
+    ("construction", "Being built"), ("start_date", "Start date"), ("opening_date", "Opening date"),
+    ("developer", "Developer"), ("operator", "Operator"), ("building:levels", "Floors"), ("height", "Height (m)"),
+    ("ref", "Reference"), ("description", "Description"),
+]
+
+
+def city_row(el: dict, kind: str, label: str) -> dict | None:
+    """One mapped construction as a row of the city-wide list: its type, name, every tag, and a point to show it."""
+    tags = el.get("tags") or {}
+    if el.get("type") == "node" and el.get("lat") is not None:
+        lat, lon = el["lat"], el["lon"]
+    else:
+        lines = [_coords(el.get("geometry"))] if el.get("type") == "way" else [
+            _coords(m.get("geometry")) for m in el.get("members", []) if m.get("role") != "inner"]
+        line = max(lines, key=len, default=[])
+        if not line:
+            return None
+        if kind not in ("road", "rail") and is_closed(line) and len(line) > 3:
+            pts = line[:-1]
+            lon, lat = sum(x for x, _y in pts) / len(pts), sum(y for _x, y in pts) / len(pts)
+        else:
+            lon, lat = line[len(line) // 2]
+    oid = f"{el.get('type')}/{el.get('id')}"
+    row = {"id": oid, "kind": kind, "Type": label, "Name": _name(tags) or ""}
+    for k, col in ROW_KEYS:
+        v = tags.get(k)
+        row[col] = "" if not v or (k == "construction" and v == "yes") else str(v).replace("_", " ")
+    row["All tags"] = "; ".join(f"{k}={v}" for k, v in sorted(tags.items()))
+    row["lat"], row["lon"] = round(lat, 6), round(lon, 6)
+    return row
+
+
 def parse_city(body: dict) -> dict:
     """GeoJSON of every construction feature in the Hyderabad box."""
+    return parse_city_rows(body)[0]
+
+
+def parse_city_rows(body: dict) -> tuple[dict, list[dict]]:
+    """GeoJSON of every construction feature in the Hyderabad box, and one list row per mapped item."""
     features = []
+    rows: list[dict] = []
+    seen: set[str] = set()
     for el in body.get("elements", []):
         tags = el.get("tags") or {}
         kind, label = classify(tags)
         props = {"id": f"{el.get('type')}/{el.get('id')}", "kind": kind, "label": label, "name": _name(tags) or ""}
+        if props["id"] not in seen:
+            seen.add(props["id"])
+            r = city_row(el, kind, label)
+            if r is not None:
+                rows.append(r)
         if el.get("type") == "node" and el.get("lat") is not None:
             features.append({"type": "Feature", "properties": props,
                              "geometry": {"type": "Point", "coordinates": [round(el["lon"], 6), round(el["lat"], 6)]}})
@@ -265,7 +316,7 @@ def parse_city(body: dict) -> dict:
             else:
                 geometry = {"type": "LineString", "coordinates": coords}
             features.append({"type": "Feature", "properties": props, "geometry": geometry})
-    return {"type": "FeatureCollection", "features": features}
+    return {"type": "FeatureCollection", "features": features}, rows
 
 
 def _both_ok(pair) -> bool:
@@ -311,9 +362,9 @@ def city_layer() -> SourceResult:
         body = run_overpass(city_query(), timeout=95, hedge_after=40)
     except SourceError as e:
         return SourceResult("error", meta.OSM, now_iso(), message=str(e), seconds=time.time() - started)
-    geojson = parse_city(body)
+    geojson, rows = parse_city_rows(body)
     return SourceResult(
         "ok" if geojson["features"] else "empty", meta.OSM, now_iso(),
         as_of=(body.get("osm3s") or {}).get("timestamp_osm_base"),
-        data=Layer(feature_count=len(geojson["features"]), geojson=geojson), seconds=time.time() - started,
+        data=Layer(feature_count=len(geojson["features"]), geojson=geojson, rows=rows), seconds=time.time() - started,
     )

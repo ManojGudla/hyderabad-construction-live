@@ -102,7 +102,7 @@ def test_the_ai_brief_and_the_details_read_off_the_web_reach_the_page(sample_app
             return "**Headline:** Work here [OSM]\n\n**What the data shows**\n- A site [OSM]"
 
     fake = FakeLLM()
-    monkeypatch.setattr(llm_mod, "get_llm", lambda: fake)
+    monkeypatch.setattr(llm_mod, "get_llm", lambda tier="fast": fake)
     lat, lon = sample_app
     at = AppTest.from_file(str(ROOT / "app.py"), default_timeout=60)
     at.query_params["lat"] = f"{lat:.5f}"
@@ -114,3 +114,45 @@ def test_the_ai_brief_and_the_details_read_off_the_web_reach_the_page(sample_app
             break
         time.sleep(0.4)
     assert "Work here" in text and "Towers" in text and "portal.example" in text
+
+
+def test_a_click_on_road_works_says_so_first_with_every_detail(monkeypatch):
+    """The Paradise case: road works on NH44 at the click must be named as the construction there, at the top."""
+    import hcl
+    from hcl import layers, live
+    from tests.test_construction_at_click import incident, results
+
+    digest = hashlib.sha1()
+    for f in sorted((ROOT / "hcl").rglob("*.py")):
+        digest.update(f.read_bytes())
+    hcl.CODE_VERSION = digest.hexdigest()
+    from hcl.http import now_iso
+    from hcl.models import Layer, SourceResult
+    from hcl.sources import meta
+
+    t = now_iso()
+    res = results(incident(0))
+    res.update({k: SourceResult("empty", m, t, message="Nothing found.") for k, m in
+                (("satellite", meta.SATELLITE), ("rera", meta.RERA), ("news", meta.NEWS), ("web", meta.WEB),
+                 ("plans", meta.PLANS))})
+    monkeypatch.setattr(live, "fetch_all", lambda lat, lon, on_done=None, fresh=False: dict(res))
+    city = SourceResult("ok", meta.OSM, t, data=Layer(0, {"type": "FeatureCollection", "features": []}))
+    monkeypatch.setattr(layers, "start", lambda name, refresh_after_s=60: None)
+    monkeypatch.setattr(layers, "peek", lambda name: city)
+    for key in ("GEMINI_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "TAVILY_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
+    from streamlit.testing.v1 import AppTest
+
+    at = AppTest.from_file(str(ROOT / "app.py"), default_timeout=60)
+    at.query_params["lat"] = "17.44410"
+    at.query_params["lon"] = "78.48700"
+    _run(at)
+    time.sleep(0.5)
+    _run(at)
+    text = " ".join(str(m.value) for m in at.markdown)
+    assert "Construction here: road works on NH44" in text
+    assert "From Paradise Circle (Secunderabad) to Rasoolpura Junction (Begumpet)" in text
+    assert "0 m away" not in text.replace("850 m away", "")
+    assert any(b.label == "Every detail" for b in at.button)
+    assert [t.label for t in at.tabs][:5] == ["Details", "Nearby (1)", "Building", "Satellite", "News"]
+    assert "Every construction in Hyderabad" in text

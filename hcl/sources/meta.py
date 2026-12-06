@@ -49,7 +49,8 @@ NEWS = SourceMeta(
     url="https://www.gdeltproject.org/",
     licence="Headlines link to the original publishers",
     freshness="near-real-time",
-    freshness_note="News indexed within hours, matched by the place name, so a story may not be about this exact spot.",
+    freshness_note="News indexed within hours. Searched for the construction at the click (or the area, when nothing "
+                   "there has a name); each story is marked when it names the construction.",
 )
 
 RERA = SourceMeta(
@@ -67,8 +68,8 @@ WEB = SourceMeta(
     url="https://news.google.com/",
     licence="Headlines and links belong to their publishers",
     freshness="live",
-    freshness_note="Searched the moment you clicked, newest first. Stories are matched by place name, so open each one "
-                   "to check it is about this spot.",
+    freshness_note="Searched the moment you clicked, for the construction identified there (or the area, when "
+                   "nothing there has a name). Stories that name it come first; the AI checks each one.",
 )
 
 NEWS_BACKUP = SourceMeta(
@@ -77,8 +78,8 @@ NEWS_BACKUP = SourceMeta(
     url="https://news.google.com/",
     licence="Headlines link to the original publishers",
     freshness="near-real-time",
-    freshness_note="GDELT did not answer, so these stories come from Google News, matched by the place name, so a "
-                   "story may not be about this exact spot.",
+    freshness_note="GDELT did not answer, so these stories come from Google News, searched the same way; each story "
+                   "is marked when it names the construction.",
 )
 
 BUILDING = SourceMeta(
@@ -97,8 +98,8 @@ PLANS = SourceMeta(
     url="https://tavily.com/",
     licence="Pages and pictures belong to their owners; open each link to check it",
     freshness="live",
-    freshness_note="Searched the web the moment you clicked, for this building's plans, approvals and construction. "
-                   "Results are matched by name, so check each one is about this building.",
+    freshness_note="Searched the web the moment you clicked, for the construction identified there: its plans, "
+                   "approvals, agency and progress. Pages that name it come first, and the AI checks each one.",
 )
 
 BUILDING_NOMINATIM = SourceMeta(
@@ -109,4 +110,13 @@ BUILDING_NOMINATIM = SourceMeta(
     licence_url=_OSM_COPYRIGHT,
     freshness="near-real-time",
     freshness_note="The outline OpenStreetMap holds for the object at your click, used when Overpass was busy.",
+)
+
+ESRI = SourceMeta(
+    key="Esri",
+    name="Esri World Imagery",
+    url="https://www.arcgis.com/home/item.html?id=10df2279f9684e4a9f6a7f08febac2a9",
+    licence="Esri terms of use; imagery by Vantor (Maxar), Earthstar Geographics and others",
+    freshness="periodic",
+    freshness_note="Aerial photos are refreshed every few months to years; the day each was taken is shown with it.",
 )

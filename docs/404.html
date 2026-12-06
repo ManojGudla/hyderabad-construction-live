@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hyderabad Construction Live | maNOWj GeoIntel</title>
+<meta name="description" content="Click any construction in Hyderabad to see everything known about it, live: what is being built, every detail its source gives, plans and news found on the web, and an AI brief that names the source of every point.">
+<meta name="theme-color" content="#1E5E45">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="maNOWj GeoIntel">
+<meta property="og:title" content="Hyderabad Construction Live">
+<meta property="og:description" content="Click any construction in Hyderabad to see what is being built, live, with every source named.">
+<meta property="og:url" content="https://hyderabad.manowj.com/">
+<meta property="og:image" content="https://hyderabad.manowj.com/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" type="image/png" href="favicon.png">
+<link rel="canonical" href="https://hyderabad.manowj.com/">
+<style>
+  html, body { margin: 0; height: 100%; background: #F3F5F3; }
+  body { font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: #1F2428; }
+  #app { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; background: transparent; }
+  #wait { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; padding: 1.5rem;
+          background: #F3F5F3; transition: opacity .4s ease; }
+  #wait.gone { opacity: 0; pointer-events: none; }
+  .card { max-width: 30rem; background: #fff; border: 2px solid #1E5E45; border-radius: 4px; }
+  .card h1 { margin: 0; padding: .7rem 1.1rem; background: #1E5E45; color: #fff; font-size: 1.35rem; font-weight: 700; }
+  .card p { margin: .8rem 1.1rem; }
+  .card a { color: #1E5E45; font-weight: 600; }
+  .dot { display: inline-block; width: .55rem; height: .55rem; border-radius: 50%; background: #1E5E45;
+         margin-right: .5rem; animation: blink 1.2s ease-in-out infinite; }
+  @keyframes blink { 0%, 100% { opacity: .25; } 50% { opacity: 1; } }
+  @media (prefers-reduced-motion: reduce) { .dot { animation: none; } #wait { transition: none; } }
+</style>
+</head>
+<body>
+<div id="wait" role="status" aria-live="polite">
+  <div class="card">
+    <h1>Hyderabad Construction Live</h1>
+    <p><span class="dot"></span>Opening the live map…</p>
+    <p>If nobody has used it for a while, the app wakes up first, which takes about half a minute. If it asks, press
+       the button to wake it.</p>
+    <p>A maNOWj GeoIntel app. <a id="direct" href="https://hyderabad-construction-live.streamlit.app/">Open it directly</a></p>
+  </div>
+</div>
+<iframe id="app" title="Hyderabad Construction Live" allow="clipboard-write; fullscreen; geolocation"></iframe>
+<noscript><p style="position:fixed;bottom:1rem;left:1rem">This page needs JavaScript.
+  <a href="https://hyderabad-construction-live.streamlit.app/">Open the app directly</a>.</p></noscript>
+<script>
+(function () {
+  // The Streamlit Community Cloud address of the app. Change it here if the app's address is different.
+  var APP = "https://hyderabad-construction-live.streamlit.app";
+  var SOUTH = 17.15, NORTH = 17.75, WEST = 78.10, EAST = 78.85;  // the area the app covers
+
+  function inArea(lat, lon) {
+    return isFinite(lat) && isFinite(lon) && lat >= SOUTH && lat <= NORTH && lon >= WEST && lon <= EAST;
+  }
+
+  // Pass a shared spot (?lat=..&lon=..) on to the app; nothing else is passed.
+  var here = new URLSearchParams(window.location.search);
+  var lat = parseFloat(here.get("lat")), lon = parseFloat(here.get("lon"));
+  var src = APP + "/?embed=true&embed_options=light_theme";
+  var direct = APP + "/";
+  if (inArea(lat, lon)) {
+    var spot = "lat=" + lat.toFixed(5) + "&lon=" + lon.toFixed(5);
+    src += "&" + spot;
+    direct += "?" + spot;
+  }
+  document.getElementById("direct").href = direct;
+  var frame = document.getElementById("app");
+  frame.addEventListener("load", function () {
+    setTimeout(function () { document.getElementById("wait").classList.add("gone"); }, 700);
+  });
+  frame.src = src;
+
+  // The app says which spot is open; the address bar follows, so a copied address opens the same spot.
+  window.addEventListener("message", function (e) {
+    var from = "";
+    try { from = new URL(e.origin).hostname; } catch (err) { return; }
+    if (!/\.streamlit\.app$/.test(from)) { return; }
+    var d = e.data || {};
+    if (d.type !== "hcl-spot" || !inArea(Number(d.lat), Number(d.lon))) { return; }
+    var next = "?lat=" + Number(d.lat).toFixed(5) + "&lon=" + Number(d.lon).toFixed(5);
+    if (window.location.search !== next) { history.replaceState(null, "", next); }
+  });
+})();
+</script>
+</body>
+</html>

@@ -16,7 +16,7 @@ from hcl import config
 from hcl.cache import ok_result, ttl_cache
 from hcl.http import SourceError, json_or_none, now_iso, request
 from hcl.models import PlanHit, PlanSearch, SourceResult
-from hcl.project import mentions
+from hcl.project import Target, about, mentions
 from hcl.sources import meta
 
 TAVILY = "https://api.tavily.com/search"
@@ -41,12 +41,25 @@ NEWS = ("thehindu.com", "timesofindia.indiatimes.com", "deccanchronicle.com", "t
 KIND_ORDER = {"Government": 0, "PDF": 1, "Property portal": 2, "News": 3, "Other website": 4}
 
 
-def queries(name: str, building_name: str | None, building: bool = False) -> list[tuple[str, str]]:
+ROAD_TOPICS = ["Project and alignment", "Approvals and agency", "Progress and completion", "Traffic changes"]
+
+
+def queries(name: str, building_name: str | None, building: bool = False, kind: str | None = None
+            ) -> list[tuple[str, str]]:
     """(topic, query). Every search also asks for pictures with their descriptions, so plan drawings show first.
     A project being built is searched for its site plan, floor plans, RERA disclosures and construction progress;
-    a standing building for its plans, approvals and developer."""
+    a standing building for its plans, approvals and developer; road works and metro lines for the project they
+    belong to, the agency, the plan of the alignment, progress and traffic changes."""
     b = building_name if building_name and building_name.lower() not in name.lower() else None
     full = f"{name} {b}" if b else name
+    if kind in ("road", "rail"):
+        what = "flyover elevated corridor road widening" if kind == "road" else "metro rail line viaduct stations"
+        return [
+            ("Project and alignment", f"{name} Hyderabad {what} project alignment plan"),
+            ("Approvals and agency", f"{name} Hyderabad {what} sanctioned cost agency tender GHMC HMDA NHAI"),
+            ("Progress and completion", f"{name} Hyderabad {what} construction progress completion deadline"),
+            ("Traffic changes", f"{name} Hyderabad traffic diversion road closure works"),
+        ]
     if building:
         return [
             ("Site and master plans", f"{name} Hyderabad site plan master plan layout"),
@@ -125,12 +138,23 @@ def _one(query: str, topic: str) -> tuple[list[PlanHit], list[tuple[str, str]]]:
 
 
 @ttl_cache(24 * 3600, keep=ok_result)
-def search(name: str | None, building_name: str | None = None, building: bool = False) -> SourceResult:
+def search(name: str | None, building_name: str | None = None, building: bool = False, kind: str | None = None,
+           label: str | None = None, target: Target | None = None) -> SourceResult:
+    """`target`, when given, decides which pages name the construction (for road works: a place on the stretch
+    together with the road number or a works word)."""
+    kind = kind or ("project" if building else "building")
+    if kind == "area":
+        return SourceResult("empty", meta.PLANS, now_iso(), data=PlanSearch(name=name or "", hits=[], images=[],
+                                                                           queries=[], keyless=True, kind="area",
+                                                                           label=label),
+                            message="Nothing at your click has a name, so there is no project to search the web "
+                                    "for. Click inside an orange construction area or on a road works line, or "
+                                    "search for the project by name.")
     if not name:
         return SourceResult("empty", meta.PLANS, now_iso(),
                             message="No building or place name was found here, so there was nothing to search for.")
     started = time.time()
-    plan = queries(name, building_name, building)
+    plan = queries(name, building_name, building, kind)
     hits: list[PlanHit] = []
     images: list[tuple[str, str]] = []
     errors: list[str] = []
@@ -149,7 +173,8 @@ def search(name: str | None, building_name: str | None = None, building: bool = 
         key = h.url.split("#")[0].rstrip("/")
         if key not in seen:
             seen.add(key)
-            h.matches = mentions(f"{h.title} {h.text} {h.url.replace('-', ' ').replace('/', ' ')}", name)
+            text = f"{h.title} {h.text} {h.url.replace('-', ' ').replace('/', ' ')}"
+            h.matches = about(text, target) if target is not None and target.specific else mentions(text, name)
             unique.append(h)
     # pages that name the project first, official and documents before portals and news; otherwise as found
     unique.sort(key=lambda h: (not h.matches, KIND_ORDER.get(h.kind, 5)))
@@ -159,7 +184,8 @@ def search(name: str | None, building_name: str | None = None, building: bool = 
             pics.append((u, d))
 
     def named(im: tuple[str, str]) -> bool:
-        return mentions(f"{im[1]} {im[0].rsplit('/', 1)[-1].replace('-', ' ').replace('_', ' ')}", name)
+        text = f"{im[1]} {im[0].rsplit('/', 1)[-1].replace('-', ' ').replace('_', ' ')}"
+        return about(text, target) if target is not None and target.specific else mentions(text, name)
 
     # plan drawings that name the project first, then other plan drawings, then pictures that name it
     pics.sort(key=lambda im: (not (looks_like_plan(*im) and named(im)), not looks_like_plan(*im), not named(im)))
@@ -168,7 +194,7 @@ def search(name: str | None, building_name: str | None = None, building: bool = 
         return SourceResult("error", meta.PLANS, now_iso(), message=errors[0], seconds=took)
     data = PlanSearch(name=name, hits=unique, images=pics[:12], queries=[q for _t, q in plan],
                       keyless=not config.setting("TAVILY_API_KEY"), building=building,
-                      matched_images=sum(1 for im in pics[:12] if named(im)))
+                      matched_images=sum(1 for im in pics[:12] if named(im)), kind=kind, label=label)
     if not unique:
         return SourceResult("empty", meta.PLANS, now_iso(), data=data, seconds=took,
                             message=f"The web search found no page about plans or construction for {name}.")

@@ -1,5 +1,9 @@
-"""Live web search for the clicked place: building approvals, site plans, construction and public works,
-from Google News search feeds (free, no key).
+"""Live web search for the construction at the clicked spot: approvals, site plans, construction progress and
+traffic changes, from Google News search feeds (free, no key).
+
+The search words come from what was identified at the click (see hcl.project.target): road works on NH44
+between Paradise and Rasoolpura are searched as that road and that stretch, a named site by its name. Only when
+nothing at the click has a name is the locality searched, and the page then says the results are about the area.
 
 Approved site plans themselves are not indexed by any search engine and are not open data. They sit on
 TG-RERA, BuildNow and HMDA, mostly as PDF sheets behind search forms. What the open web does carry, as it
@@ -21,6 +25,7 @@ from hcl import config
 from hcl.cache import ok_result, ttl_cache
 from hcl.http import SourceError, now_iso, request
 from hcl.models import SourceResult, WebHit, WebSearch
+from hcl.project import Target, about
 from hcl.sources import meta
 
 FEED_URL = "https://news.google.com/rss/search"
@@ -32,6 +37,13 @@ APPROVALS = ('("building permission" OR "site plan" OR "layout approval" OR "lay
 BUILDING = ('(construction OR "under construction" OR "new project" OR "foundation stone" OR "real estate" '
             'OR township OR "high-rise" OR "gated community")')
 WORKS = '(metro OR flyover OR "road widening" OR underpass OR "elevated corridor" OR "link road" OR SRDP)'
+
+ROAD_WORKS = ('(flyover OR "elevated corridor" OR "road widening" OR "road works" OR underpass OR "steel bridge" '
+              'OR "road over bridge" OR construction OR repairs OR "skyway")')
+RAIL_WORKS = '(metro OR "metro rail" OR "metro line" OR viaduct OR "metro station" OR construction)'
+FUNDING = ('(sanction OR sanctioned OR tender OR DPR OR approval OR approved OR cost OR crore OR NHAI OR HMDA OR GHMC '
+           'OR HRDCL OR HMRL)')
+TRAFFIC = '("traffic diversion" OR "traffic diversions" OR "road closed" OR "traffic restrictions" OR "traffic advisory")'
 
 PER_FEED = 6
 MAX_HITS = 14
@@ -56,6 +68,36 @@ def feeds(place: str, area: str | None) -> list[tuple[str, str, int]]:
         ("Public works", f"{p} Hyderabad {WORKS}", 90),
     ]
     return out
+
+
+def _code_variants(code: str) -> list[str]:
+    """'NH44' -> ['NH44', '"NH 44"']: papers write the road both ways."""
+    spaced = re.sub(r"^([A-Z]+)(\d)", r"\1 \2", code)
+    return [code] + ([f'"{spaced}"'] if spaced != code else [])
+
+
+def target_feeds(t: Target) -> list[tuple[str, str, int]]:
+    """(topic, query, days) for the construction identified at the click."""
+    if not t.specific:
+        return feeds(t.name, t.area)
+    if t.kind in ("road", "rail"):
+        names = " OR ".join(quoted(x) for x in t.terms)
+        codes = " OR ".join(v for r in t.roads for v in _code_variants(r))
+        core = " ".join(x for x in [f"({names})" if names else "", f"({codes})" if codes and not names else ""] if x)
+        works = ROAD_WORKS if t.kind == "road" else RAIL_WORKS
+        if names and codes:
+            works = works[:-1] + " OR " + codes + ")"
+        return [
+            ("This construction", f"{core} Hyderabad {works}", 365),
+            ("Approvals and funding", f"{core} Hyderabad {FUNDING}", 365),
+            ("Traffic and closures", f"{core} Hyderabad {TRAFFIC}", 120),
+        ]
+    p = quoted(t.name)
+    return [
+        ("Approvals and plans", f"{p} Hyderabad {APPROVALS}", 365),
+        ("Construction", f"{p} Hyderabad {BUILDING}", 365),
+        ("Any news", f"{p} Hyderabad", 365),
+    ]
 
 
 def feed_url(query: str, days: int | None) -> str:
@@ -100,7 +142,8 @@ def parse_feed(xml_bytes: bytes, topic: str) -> list[WebHit]:
 
 
 def merge(groups: list[list[WebHit]]) -> list[WebHit]:
-    """At most PER_FEED from each search, syndicated copies dropped, newest first."""
+    """At most PER_FEED from each search, syndicated copies dropped, newest first (headlines that name the
+    construction ahead of the rest)."""
     seen_url: set[str] = set()
     seen_title: set[str] = set()
     out: list[WebHit] = []
@@ -113,6 +156,7 @@ def merge(groups: list[list[WebHit]]) -> list[WebHit]:
             seen_title.add(key)
             out.append(h)
     out.sort(key=lambda h: h.published or "", reverse=True)
+    out.sort(key=lambda h: not h.matches)
     return out[:MAX_HITS]
 
 
@@ -135,6 +179,42 @@ def _run(plan: list[tuple[str, str, int]], with_days: bool) -> tuple[list[list[W
                 groups.append([])
                 errors.append(str(e))
     return groups, errors
+
+
+@ttl_cache(600, keep=ok_result)
+def search_target(t: Target) -> SourceResult:
+    """The live web search for the construction identified at the click (or the area, said so)."""
+    if not t.name:
+        return SourceResult("empty", meta.WEB, now_iso(),
+                            message="Nothing at this point has a name, so the web could not be searched for it.")
+    if not t.specific:
+        res = search(t.name, t.area)
+        if res.data is not None:
+            res.data.label = t.label
+        return res
+    started = time.time()
+    plan = target_feeds(t)
+    groups, errors = _run(plan, with_days=True)
+    for g in groups:
+        for h in g:
+            h.matches = about(h.title, t)
+    widened = False
+    if not any(h.matches for g in groups for h in g) and len(errors) < len(plan):
+        groups, errors = _run(plan, with_days=False)  # nothing recent names it: ask again with no time limit
+        for g in groups:
+            for h in g:
+                h.matches = about(h.title, t)
+        widened = True
+    took = time.time() - started
+    if len(errors) == len(plan):
+        return SourceResult("error", meta.WEB, now_iso(), message=errors[0], seconds=took)
+    data = WebSearch(place=t.name, area=t.area, hits=merge(groups), searches=[(tp, q) for tp, q, _d in plan],
+                     widened=widened, specific=True, label=t.label)
+    if not data.hits:
+        return SourceResult("empty", meta.WEB, now_iso(), data=data, seconds=took,
+                            message=f"The live web search found no story about {t.label}. That does not mean "
+                                    "nothing is happening there.")
+    return SourceResult("ok", meta.WEB, now_iso(), data=data, seconds=took)
 
 
 @ttl_cache(600, keep=ok_result)

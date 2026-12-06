@@ -1,17 +1,49 @@
 # Hyderabad Construction Live
 
-Click any spot on the Hyderabad map and see what is being built or dug up there: live road works, construction
-mapped in OpenStreetMap, a satellite before-and-after with a change reading, projects from your TG-RERA list,
-local news and a **live web search for approvals and site plans**. A GenAI **AI Site Brief** summarises it all. The
-AI may use only the data fetched for that spot and has to name the source of every point. Each spot can be
-downloaded as a **site report**.
+**Click any construction in Hyderabad and see everything known about it, live.** Click an orange construction area
+or a yellow or red road works line on the map, and the app opens *that* construction: what is being built, every
+field its source gives, the plans, agency and progress found on the web, news about it, the aerial photo read by AI,
+and a GenAI **AI Site Brief** that names the source of every point. Click any other spot to check what is being built
+there. Every spot downloads as a **PDF site report**.
 
-Part of [maNOWj GeoIntel](https://www.manowj.com), by Manoj Kumar Gudla.
+A [maNOWj GeoIntel](https://www.manowj.com) app, at **[hyderabad.manowj.com](https://hyderabad.manowj.com)**, by
+Manoj Kumar Gudla.
 
-Built with **Python** (Streamlit, Folium, requests) and **GenAI** (Google Gemini by default; OpenAI or Anthropic
-Claude with one setting).
+Built with **Python** (Streamlit, Folium, pydeck, Uber H3, fpdf2, requests) and **GenAI** (Google Gemini by default,
+with a thorough tier on Gemini 4 Argon and Gemini 3.1 Pro; OpenAI or Anthropic Claude with one setting).
 
 ---
+
+## How to use it
+
+1. **Find a construction.** Orange areas are construction sites and buildings under construction (OpenStreetMap).
+   Yellow lines are road works and red lines closed roads or lanes (TomTom, live); dotted ones are planned. Or search
+   a place, a project, an address, coordinates, a plus code or a Google Maps link.
+2. **Click it.** The app puts the spot on what you clicked (a click near a road works line is moved onto the road),
+   zooms in, highlights it, and asks nine live sources at once. The panel says first **what is being built there**;
+   **Every detail** opens every field its source gives (all TomTom fields, all OpenStreetMap tags, all RERA columns),
+   with the raw answer and a CSV download.
+3. **Read the evidence.** The AI brief, then five tabs: **Details** (the construction identified, details read off
+   the web, plans and documents sorted by AI relevance, the official portals), **Nearby**, **Building**,
+   **Satellite** (with the AI reading of the aerial photo) and **News**.
+4. **Keep it or share it.** **Download site report (PDF)**, or **Share** for a link that opens the exact spot.
+   At the bottom of the page, **every construction in Hyderabad** is a list you can filter, download and click.
+
+**How to use** in the top bar repeats this inside the app.
+
+## What is new for accuracy (December 2026)
+
+- **Road works at the click are the construction there.** A click on TomTom road works (within 30 m, a road's
+  width) is named as the construction at the spot: "Construction here: road works on NH44", with the stretch
+  ("from Paradise Circle to Rasoolpura Junction") and the dates. Nothing reads "0 m away" any more.
+- **Sources match the construction.** The web, news and plan searches are built from what was identified at the
+  click: road works on NH44 between Paradise and Rasoolpura are searched as that road and those places (with words
+  like flyover, elevated corridor, widening, diversion), a named site by its name. Only when nothing at the click
+  has a name is the locality searched, and the page then says the results are about the area. No plan search and
+  no AI details are run on an unnamed area, so nothing about "Rasoolpura" in general is presented as the project.
+- **AI relevance check.** The fast model sorts every web page, story and plan result into *about this construction*,
+  *the same area* or *something else*, with a one-line reason (JSON output, checked against a fixed list). Results
+  about something else are folded away.
 
 ## Search for any spot
 
@@ -24,18 +56,20 @@ the PIN code and says which level it matched.
 
 ## What is being built here
 
-The **Construction** tab answers that first, in this order:
-- a **verdict** (construction here, nearby, signs only, or none) with the evidence source by source: OpenStreetMap
-  sites, TomTom road works, Sentinel-2 ground change, RERA and news;
+The panel answers that first, right under the address: a **verdict** (construction here, nearby, signs only, or
+none), each construction at the click with its stretch or name and dates, **Every detail**, and the evidence source
+by source. The **Details** tab then gives:
 - the **project at the spot**, and how the app found it: a construction site the click falls inside, a building
-  mapped as under construction, a named site within 150 m, a RERA project within 300 m, or the campus or building
-  at the click. Each answer says how sure it is (identified, likely match, not identified);
-- **construction details from the web** (developer, towers, floors, units, land area, status, possession, RERA
-  number…), read by the AI off the pages that name the project. Every value is checked against its page's text
-  before it is shown, and links to that page;
+  mapped as under construction, road works at the click, a named site within 150 m, a RERA project within 300 m,
+  or the campus or building at the click. Each answer says how sure it is (identified, likely match, not
+  identified);
+- **construction details from the web** (for a building project: developer, towers, floors, units, land area,
+  status, possession, RERA number; for road works: project, agency, length, lanes, cost, contractor, start,
+  completion), read by the AI off the pages that name it. Every value is checked against its page's text before it
+  is shown, and links to that page;
 - the project's **site plan and documents**: plan pictures that name the project first, TG-RERA registration
-  numbers (P024…) found on those pages, and pages grouped as site plans, floor plans, approvals and progress. Pages
-  that don't name the project are kept apart, as they may be about something else;
+  numbers (P024…) found on those pages, and pages grouped by topic and sorted by the AI relevance check;
+- where the **approved plans** are kept (TG-RERA, BuildNow, HMDA master plan, Bhu Bharati, IGRS);
 - links to leave a note for OpenStreetMap mappers, or map it yourself, when something is missing.
 
 ## Click a building
@@ -88,6 +122,20 @@ road works, closures and planned works active right now, and the panel lists the
 Approved site plans are not open data anywhere, so the app does not pretend to have them. It draws its own site
 plan sheet from what is mapped (and labels it as that), searches the live web for plans, approvals and works at the
 place, and links to the official portals where the approved plans are kept.
+
+### The AI in this app
+
+| Task | Model tier | How it is checked |
+|---|---|---|
+| **AI Site Brief**, streamed as it is written | Fast (Gemini 3.8 Flash, falling back to 3.6 Flash and 3.5 Flash-Lite) | Every figure is looked up in the source data; every point needs a source tag |
+| **Relevance check** of every web, news and plan result | Fast, JSON output | Only the verdicts *this*, *area* and *other* are accepted; it only sorts what it is given |
+| **Details off web pages** | Fast, JSON output | A value is kept only if its own page's text carries every number and most words |
+| **Aerial photo reading**: is construction visible, the stage, the evidence | Thorough (Gemini 4 Argon, then Gemini 3.1 Pro, then the fast models), multimodal, JSON output | Stage and confidence must come from fixed lists; always shown with the photo's capture date from Esri's metadata (for example "taken 25 May 2026 by Vantor (WorldView-3), 31 cm per pixel") |
+| **Site intelligence note**: stage and timeline, approvals, effect on the area, conflicts between sources, what to check on site | Thorough, thinking "high" | The same figure and source-tag check as the brief, over every section |
+| Questions about a spot; the two satellite pictures compared | Fast | Answers only from the spot's data, with source tags |
+
+A key without access to the thorough models (or past their lower free limits) falls through to the fast models, and
+the page names the model that actually answered.
 
 ### How the AI is kept honest
 - The model only receives the data fetched for the spot, as JSON. No outside knowledge is allowed.
@@ -168,23 +216,50 @@ keep it in a Google Sheet, share it as *Anyone with the link can view*, and set
 ## 5. A three-minute demo
 
 1. Open the app. Point out the city pulse numbers, the orange construction areas and the amber/red road works.
-2. Click the busiest stretch in **Where to look first** (or **Kokapet**). The address comes in about a second, then
-   each part fills in as its live source answers, and the AI brief writes itself as you watch.
-3. Read the **AI Site Brief** aloud, then point at the source tags and the automatic check line under it.
-4. Ask a question in the box, e.g. *"Is any road closed near here, and since when?"*
-5. Open the **Construction** tab: the verdict, the project and how it was found, the details read off the web
-   (each linked to its page), and the site plan pictures. Then switch the site plan under the map to **3D**.
-6. Open **Approvals**: the live web search for approvals and works here, and the official portals for the plans.
-7. Open **Satellite**: drag the before/after slider, show the index trend, then **Compare the two pictures with AI**.
-8. Click **Download site report** to hand over everything with its sources.
-9. Open the sidebar (top-left arrow) to show the system status and the honesty rules.
+2. Click a **yellow road works line** (or an orange area). The toast says "Opening road works on NH44", the map zooms
+   in and highlights it, and the panel says at once what is being built there. Press **Every detail**.
+3. Read the **AI Site Brief** as it writes itself, then point at the source tags and the automatic check line.
+4. Open **Details**: how the construction was identified, the details read off the web (each linked to its page),
+   and the results the AI marked as about this construction, with its reasons.
+5. Open **Satellite**: drag the before/after slider, then **Read this photo with AI** for the stage of construction
+   on the dated aerial photo.
+6. Press **Deeper analysis with the thorough AI model** for the site intelligence note.
+7. Click **Download site report (PDF)** and open it.
+8. Scroll to **Every construction in Hyderabad**: filter the list, click a row, then **Where the city is building**
+   for the 3D H3 hexagon view.
+9. Open the sidebar (top-left arrow) for the system status and what each AI task does.
+
+## 6. Open it at hyderabad.manowj.com
+
+Streamlit Community Cloud gives an app a `*.streamlit.app` address only; it cannot serve your own domain. So the
+`docs/` folder holds a small page that shows the app full screen (Streamlit's supported `?embed=true` way), passes a
+shared spot (`?lat=…&lon=…`) on to it, and keeps the address bar in step with the spot that is open. It also has a
+loading card for when the app is waking up, a social preview picture for WhatsApp and LinkedIn, and a link to open
+the app directly. Host it next to maNOWj GeoIntel on Vercel (nothing in the GeoIntel project changes):
+
+1. In Vercel, **Add New > Project**, import `ManojGudla/hyderabad-construction-live`, set **Root Directory** to
+   `docs`, Framework Preset **Other**, and **Deploy**.
+2. In that new project, **Settings > Domains > Add** `hyderabad.manowj.com`. If manowj.com's DNS is managed by
+   Vercel, the record is added for you; otherwise add the CNAME record Vercel shows (name `hyderabad`) where the
+   domain's DNS is managed.
+3. Check that `APP` at the top of the script in `docs/index.html` is your app's address on Streamlit Cloud.
+
+GitHub Pages works too: **Settings > Pages > Deploy from a branch > main, /docs** (the `CNAME` file is already
+there), and a CNAME record `hyderabad` pointing to `manojgudla.github.io`. Inside the app, **Share** links use
+hyderabad.manowj.com when the app is opened through it (set `PUBLIC_URL` to change that).
 
 ---
 
 ## Project layout
 
 ```
-app.py                     Streamlit page: map, details panel, AI brief
+app.py                     Streamlit page: map, details panel, AI brief, city-wide list
+docs/                      The page for hyderabad.manowj.com (embeds the app; Vercel or GitHub Pages)
+hcl/explore.py             Every construction in the city as a list, and the H3 hexagon density
+hcl/pdfreport.py           The PDF site report (fpdf2, set in Barlow)
+hcl/ai/relevance.py        The AI sorting web, news and plan results by whether they are about the construction
+hcl/ai/vision.py           The AI reading of the aerial photo (stage of construction), checked against fixed lists
+hcl/sources/imagery.py     When and by which satellite the Esri aerial photo was taken (its metadata layers)
 hcl/config.py              Hyderabad bounds, search radii, settings
 hcl/spot.py                Fetches all sources for one point in parallel
 hcl/live.py                Runs those checks and the AI brief in the background, so the page fills in as answers come
@@ -196,7 +271,7 @@ hcl/sources/               One module per data source (place, osm, building, pla
 hcl/city.py                City pulse: live counts and the busiest stretches from the TomTom city feed
 hcl/siteplan.py            The site plan sheet drawn from OpenStreetMap, over Esri imagery or as a blueprint
 hcl/portals.py             Official portals that hold approved site plans, and the maNOWj GeoIntel link
-hcl/report.py              The downloadable site report
+hcl/report.py              The site report as plain text (the PDF's text version)
 hcl/locate.py              The search bar: coordinates, plus codes, Google links, names and addresses
 hcl/ai/llm.py              Gemini / OpenAI / Claude behind one small interface
 hcl/ai/brief.py            Facts for the model, prompts, Q&A, picture comparison, grounding check
@@ -213,6 +288,9 @@ tests/                     Offline tests for every parser, the city pulse, the r
 | `AI_PROVIDER` | `gemini`, `openai` or `anthropic` when you have more than one key |
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY` | other providers |
 | `GEMINI_MODEL`, `OPENAI_MODEL`, `ANTHROPIC_MODEL` | model override (defaults: `gemini-3.8-flash` with fallbacks, `gpt-5.4-mini`, `claude-haiku-5-5`) |
+| `GEMINI_DEEP_MODEL`, `OPENAI_DEEP_MODEL`, `ANTHROPIC_DEEP_MODEL` | thorough tier override (defaults: `gemini-4-argon`, then `gemini-3.1-pro-preview`, then the fast models; `claude-sonnet-5-5`) |
+| `TAVILY_API_KEY` | optional: lifts the rate limit of the plan and project web search |
+| `PUBLIC_URL` | optional: the address Share links use (default: hyderabad.manowj.com inside that page, else the address in use) |
 | `TOMTOM_API_KEY` | live road works |
 | `CDSE_CLIENT_ID`, `CDSE_CLIENT_SECRET` | satellite |
 | `CONTACT_EMAIL` | identifies the app to OpenStreetMap services |
@@ -238,6 +316,11 @@ tests/                     Offline tests for every parser, the city pulse, the r
 - The site plan sheet is only as complete as OpenStreetMap is at that spot: unmapped entrances, gates or buildings
   don't appear on it.
 - The web search reads Google News search feeds, which are for light use; results are cached for 10 minutes.
-- Fonts: Barlow, Barlow Condensed and IBM Plex Mono (SIL Open Font License), bundled in `static/fonts`.
+- Fonts: Barlow, Barlow Condensed and IBM Plex Mono (SIL Open Font License), bundled in `static/fonts`; the PDF
+  uses Barlow and a subset of DejaVu Sans for characters Barlow lacks (licences in `hcl/fonts`).
+- The density view groups constructions into Uber H3 hexagons at resolution 8 (about 0.74 km² each), so parts of
+  the city compare fairly; its basemap is CARTO's.
+- The aerial photo is Esri World Imagery: sharp (about 30 cm in the city) but taken on one day, which the app shows
+  from Esri's own metadata. The AI's reading of it describes that day.
 
-Built by Manoj Kumar Gudla, as part of [maNOWj GeoIntel](https://www.manowj.com).
+Built by Manoj Kumar Gudla. Hyderabad Construction Live is a [maNOWj GeoIntel](https://www.manowj.com) app.
