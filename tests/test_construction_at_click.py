@@ -340,3 +340,23 @@ def test_the_site_report_is_a_pdf_with_every_detail():
 def test_road_titles(label):
     i = incident(roads=("NH44",) if "NH44" in label else (), frm="Somewhere (Area)", to="Elsewhere (Area)")
     assert project.road_title(i) == label
+
+
+def test_the_search_box_finds_constructions_by_name_road_or_rera_number():
+    from hcl.models import ReraProject
+
+    cons = ok(meta.OSM, Layer(2, {}, [
+        {"id": "way/1", "Name": "Sample Skyline", "Type": "Construction site", "lat": 17.40, "lon": 78.30},
+        {"id": "way/2", "Name": "", "Type": "Construction site", "lat": 17.41, "lon": 78.31}]))
+    roads = ok(meta.ROADWORKS, Layer(1, {}, [{"id": "tt-1", "Type": "Road works", "Road": "NH44",
+                                              "From": "Paradise Circle (Secunderabad)", "To": "Rasoolpura Junction",
+                                              "State": "Active now", "lat": 17.4441, "lon": 78.487}]))
+    rera = [ReraProject("P02400010402", "Sample Residency", None, None, None, 17.42, 78.32, None, None, None, None)]
+    hit = explore.find_constructions("NH-44 paradise", cons, roads, rera)[0]
+    assert hit.label.startswith("Road works on NH44") and hit.pick == {"layer": "roadworks", "id": "tt-1",
+                                                                         "props": {}, "geometry": {}}
+    assert [h.label for h in explore.find_constructions("sample", cons, roads, rera)] == ["Sample Skyline",
+                                                                                         "Sample Residency"]
+    assert explore.find_constructions("P02400010402", cons, roads, rera)[0].label == "Sample Residency"
+    assert explore.find_constructions("kokapet", cons, roads, rera) == []
+    assert explore.find_constructions("x", None, None) == []

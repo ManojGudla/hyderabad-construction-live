@@ -165,8 +165,11 @@ def select_point(lat: float, lon: float, zoom: int | None = None) -> None:
 
 
 def go(hit: locate.Located, typed: str, note: str | None) -> None:
-    zoom = 17 if hit.exact or hit.kind == "house number" else 16 if hit.kind in ("place", "street") else 15
+    zoom = 17 if hit.exact or hit.kind == "house number" else 16 if hit.kind in ("place", "street", "construction") \
+        else 15
     select_point(hit.lat, hit.lon, zoom=zoom)
+    if hit.pick:  # a construction from the city-wide layers: open it as if it had been clicked on the map
+        st.session_state.picked[pkey(st.session_state.point)] = hit.pick
     st.session_state.located = {"point": pkey(st.session_state.point), "typed": typed, "kind": hit.kind,
                                 "label": hit.label, "precision": hit.precision, "source": hit.source, "note": note}
     st.session_state.search_q = ""
@@ -181,17 +184,30 @@ def on_search() -> None:
     ss.search_hits, ss.search_msg = None, None
     if len(q) < 3:
         return
+    # Constructions by name first (road numbers, stretches, sites, RERA projects): address services don't know them.
+    snap = {**ss.get("layer_snapshot", {}), **ss.get("live_snapshot", {})}
+    try:
+        rera_list = rera_src.load()[0]
+    except Exception:  # noqa: BLE001 - the list is optional
+        rera_list = []
+    try:
+        built = explore.find_constructions(q, snap.get("construction"), snap.get("roadworks"), rera_list)
+    except Exception:  # noqa: BLE001 - never let this stop the address search
+        log.exception("construction search failed")
+        built = []
     try:
         res = locate.find(q)
     except Exception as e:  # noqa: BLE001 - shown to the user
-        ss.search_msg = ("warning", f"Search is unavailable right now ({e}). Try again, or paste coordinates.")
-        return
-    if res.error:
-        ss.search_msg = ("warning", res.error)
-    elif len(res.hits) == 1 and res.hits[0].exact:  # coordinates, a plus code or a map link: go straight there
+        res = locate.LocateResult(error=f"Search is unavailable right now ({e}). Try again, or paste coordinates.")
+    if len(res.hits) == 1 and res.hits[0].exact:  # coordinates, a plus code or a map link: go straight there
         go(res.hits[0], q, res.note)
-    elif res.hits:
-        ss.search_hits = {"typed": q, "note": res.note, "hits": res.hits}
+        return
+    hits = built + [h for h in res.hits
+                    if not any(abs(h.lat - b.lat) < 0.0004 and abs(h.lon - b.lon) < 0.0004 for b in built)]
+    if hits:
+        ss.search_hits = {"typed": q, "note": res.note, "hits": hits[:8]}
+    elif res.error:
+        ss.search_msg = ("warning", res.error)
 
 
 def pick_hit(i: int) -> None:
@@ -611,7 +627,8 @@ def render_search_results() -> None:
     found = ss.search_hits
     if not found:
         return
-    st.caption(f"Results for “{found['typed']}”. Each one says how exact it is; pick one to open it."
+    st.caption(f"Results for “{found['typed']}”: constructions first, then places. Each one says where it comes from "
+               "and how exact it is; pick one to open it."
                + (f" {found['note']}" if found["note"] else ""))
     with st.container(key="search_hits"):
         for i, h in enumerate(found["hits"]):

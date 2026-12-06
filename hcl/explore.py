@@ -7,6 +7,7 @@ compared fairly (a grid of squares would stretch, and wards differ in size)."""
 
 from __future__ import annotations
 
+import re
 from collections import Counter, defaultdict
 
 import h3
@@ -103,3 +104,65 @@ def classes(totals: pd.Series) -> tuple[list[int], list[float]]:
     top = max(idx) if idx else 0
     scale = (len(RAMP) - 1) / top if top else 0
     return [round(i * scale) for i in idx], edges
+
+
+# ---------------------------------------------------------------- the search box, for constructions by name
+def _words(text: str) -> list[str]:
+    from hcl.project import _codes
+
+    return re.findall(r"[a-z0-9]+", _codes(text or ""))
+
+
+def find_constructions(q: str, construction: SourceResult | None, roadworks: SourceResult | None,
+                       rera_projects=(), limit: int = 5) -> list:
+    """Constructions whose name, road or stretch carries every word typed: mapped sites by name, road works by road
+    number or place ("NH44", "Paradise"), RERA projects by name or number. Address services don't know most of
+    these, so the search box asks this first."""
+    from hcl.locate import Located
+
+    words = [w for w in _words(q) if len(w) >= 2]
+    if not words:
+        return []
+    found: list[tuple[int, object]] = []
+
+    def score(text: str, name: str) -> int | None:
+        hay = " ".join(_words(text))
+        if not all(re.search(rf"\b{re.escape(w)}", hay) for w in words):
+            return None
+        return 0 if " ".join(_words(name)) == " ".join(words) else 1
+
+    for r in _rows(construction):
+        name = (r.get("Name") or "").strip()
+        if not name:
+            continue
+        sc = score(f"{name} {r.get('Reference') or ''}", name)
+        if sc is not None:
+            found.append((sc, Located(float(r["lat"]), float(r["lon"]), name, "construction",
+                                      f"{r.get('Type') or 'Construction'} mapped in OpenStreetMap",
+                                      "OpenStreetMap construction layer",
+                                      pick={"layer": "construction", "id": str(r["id"]), "props": {}, "geometry": {}})))
+    for r in _rows(roadworks):
+        text = " ".join(str(r.get(k) or "") for k in ("Type", "Road", "From", "To", "Description"))
+        sc = score(text, str(r.get("Road") or ""))
+        if sc is not None:
+            stretch = " to ".join(x for x in [r.get("From") or "", r.get("To") or ""] if x)
+            label = f"{r.get('Type') or 'Road works'}" + (f" on {r['Road']}" if r.get("Road") else "") + \
+                (f", {stretch}" if stretch else "")
+            found.append((sc + 1, Located(float(r["lat"]), float(r["lon"]), label, "construction",
+                                          f"{r.get('State') or 'Active now'}, reported live by TomTom",
+                                          "TomTom road works (live)",
+                                          pick={"layer": "roadworks", "id": str(r["id"]), "props": {}, "geometry": {}})))
+    for pr in rera_projects or []:
+        sc = score(f"{pr.project_name} {pr.rera_number}", pr.project_name)
+        if sc is not None:
+            found.append((sc, Located(pr.lat, pr.lon, pr.project_name, "construction",
+                                      f"RERA project {pr.rera_number} in your list", "Your TG-RERA list")))
+    found.sort(key=lambda x: x[0])
+    out = []
+    for _sc, hit in found:
+        if any(abs(hit.lat - o.lat) < 0.0003 and abs(hit.lon - o.lon) < 0.0003 for o in out):
+            continue
+        out.append(hit)
+        if len(out) >= limit:
+            break
+    return out

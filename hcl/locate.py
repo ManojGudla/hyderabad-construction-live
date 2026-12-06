@@ -34,6 +34,7 @@ class Located:
     precision: str  # in plain words, shown next to the result
     source: str
     exact: bool = False  # the input itself carried the position
+    pick: dict | None = None  # when it is a construction from the city-wide layers: which one (layer and id)
 
 
 @dataclass
