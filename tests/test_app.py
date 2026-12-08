@@ -73,6 +73,23 @@ def test_the_landing_page_draws(sample_app):
     assert any("Hyderabad Construction Live" in str(m.value) for m in at.markdown)
 
 
+def test_the_map_has_the_copy_coordinates_menu_and_the_hint_says_so(sample_app, monkeypatch):
+    import streamlit_folium
+    from streamlit.testing.v1 import AppTest
+
+    maps = []
+
+    def fake_st_folium(fig, **kwargs):
+        maps.append(fig.get_root().render())
+        return {}
+
+    monkeypatch.setattr(streamlit_folium, "st_folium", fake_st_folium)
+    at = AppTest.from_file(str(ROOT / "app.py"), default_timeout=60)
+    _run(at)
+    assert maps and "map.on('contextmenu'" in maps[-1] and "Copy coordinates" in maps[-1]
+    assert any("Right-click" in str(m.value) and "copy its coordinates" in str(m.value) for m in at.markdown)
+
+
 def test_a_clicked_spot_draws_while_loading_and_when_everything_is_in(sample_app):
     from streamlit.testing.v1 import AppTest
 

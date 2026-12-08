@@ -27,7 +27,9 @@ with a thorough tier on Gemini 4 Argon and Gemini 3.1 Pro; OpenAI or Anthropic C
    the web, plans and documents sorted by AI relevance, the official portals), **Nearby**, **Building**,
    **Satellite** (with the AI reading of the aerial photo) and **News**.
 4. **Keep it or share it.** **Download site report (PDF)**, or **Share** for a link that opens the exact spot.
-   At the bottom of the page, **every construction in Hyderabad** is a list you can filter, download and click.
+   **Right-click** any spot on the map (press and hold it on a phone) and press **Copy coordinates** to copy its
+   latitude and longitude, like `17.44731, 78.37672`. At the bottom of the page, **every construction in Hyderabad**
+   is a list you can filter, download and click.
 
 **How to use** in the top bar repeats this inside the app.
 

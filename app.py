@@ -48,7 +48,7 @@ import pandas as pd  # noqa: E402
 import streamlit as st  # noqa: E402
 from streamlit_folium import st_folium  # noqa: E402
 
-from hcl import city, config, explore, layers, live, locate, model3d, pdfreport, portals, project, report, siteplan  # noqa: E402
+from hcl import city, config, explore, layers, live, locate, mapmenu, model3d, pdfreport, portals, project, report, siteplan  # noqa: E402
 from hcl.ai import brief as ai  # noqa: E402
 from hcl.ai import details as ai_details  # noqa: E402
 from hcl.ai import relevance as ai_rel  # noqa: E402
@@ -554,8 +554,9 @@ on the right says first what is being built there. Press <b>Every detail</b> for
 <b>Details</b> (the project, and the plans and documents found on the web, checked by AI), <b>Nearby</b>,
 <b>Building</b>, <b>Satellite</b> (with an AI reading of the aerial photo) and <b>News</b>.</li>
 <li><b>Keep it or share it.</b> <b>Download site report</b> gives a PDF. <b>Share</b> gives a link that opens this
-exact spot. Under the map is the site plan sheet; at the bottom of the page, every construction in the city as a
-list you can search and download.</li>
+exact spot. Right-click any spot on the map (press and hold it on a phone) and press <b>Copy coordinates</b> to copy
+its latitude and longitude. Under the map is the site plan sheet; at the bottom of the page, every construction in
+the city as a list you can search and download.</li>
 </ol>
 <div class="hcl-legend">
 <span><i class="hcl-sw" style="background:{RUST};opacity:.75"></i>Construction mapped (OpenStreetMap)</span>
@@ -811,6 +812,7 @@ def build_map(snap: dict, basemap: str = "Streets") -> folium.Map:
         folium.TileLayer(url, attr=attr, name=basemap, max_zoom=19, max_native_zoom=native, control=False,
                          **({"class_name": css} if css else {})).add_to(m)
     FoldCredit().add_to(m)
+    mapmenu.add_copy_menu(m)  # right-click (press and hold on a phone): Copy coordinates
     cons, rw = snap.get("construction"), snap.get("roadworks")
     def has_features(res) -> bool:  # folium refuses a tooltip on an empty layer
         return res is not None and res.status == "ok" and res.data is not None and bool(res.data.geojson.get("features"))
@@ -920,7 +922,8 @@ def pick_label(pick: dict) -> str:
 def render_map(snap: dict) -> None:
     hint, style = st.columns([1.6, 1], vertical_alignment="center")
     hint.markdown('<p class="hcl-hint">Click an <b>orange area</b> or a <b>coloured line</b> to open that construction, '
-                  "or any other spot to check it.</p>", unsafe_allow_html=True)
+                  "or any other spot to check it. <b>Right-click</b> (or press and hold) a spot to copy its "
+                  "coordinates.</p>", unsafe_allow_html=True)
     with style:
         choice = st.segmented_control("Map style", options=list(BASEMAPS), default="Streets", key="basemap",
                                       label_visibility="collapsed") or "Streets"
