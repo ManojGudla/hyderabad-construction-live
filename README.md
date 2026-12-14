@@ -203,6 +203,13 @@ changes until your copy has the newer ones.
 
 A shared link can open a spot directly: the address bar updates to `?lat=…&lon=…` when you click.
 
+**Keeping it awake.** Streamlit Community Cloud puts a free app to sleep after 12 hours with no visitors, and the
+next visitor has to press "Yes, get this app back up!". The workflow `.github/workflows/keep-awake.yml` opens the
+app in a headless browser every 4 hours (a plain web request does not count as a visit) and presses that button if
+the app is asleep. Run it by hand from GitHub: **Actions › Keep the app awake › Run workflow**. GitHub pauses
+scheduled workflows in a public repository after 60 days with no commits; if that happens, press **Enable workflow**
+on the same page.
+
 ## 4. Fill your RERA list
 
 Open `data/rera_projects.csv` (Excel or Google Sheets work) and add one row per project from the
